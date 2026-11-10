@@ -1,27 +1,68 @@
-# This file contains metadata for your plugin.
-
-# This file should be included when you package your plugin.# Mandatory items:
+# Metadane wtyczki Power EZiUDP (https://docs.qgis.org/latest/en/docs/pyqgis_developer_cookbook/plugins/plugins.html)
 
 [general]
 name=Power EZiUDP
-qgisMinimumVersion=3.22
+qgisMinimumVersion=3.40
 qgisMaximumVersion=4.99
 supportsQt6=True
-description=[PL] Wtyczka pozwala na proste, szybkie przeszukiwanie i podpinanie usług WMS/WFS z ewidencji zbiorów i uług danych przestrzennych. [EN] Plugin allow for simple, fast search and add WMS/WFS services from polish site: "ewidencja zbiorów i usług danych przestrzennych"
-version=2.0.0
+description=Search Polish spatial data services register (EZiUDP, GUGiK) and add WMS/WMTS/WFS/WCS layers, ATOM downloads, CSW metadata and SOS stations straight from QGIS. [PL] Wyszukiwanie i podłączanie usług z ewidencji zbiorów i usług danych przestrzennych (EZiUDP).
+version=2.4.1
 author=Łukasz Świątek
-email=lukasz.swiatek1996@gmaill.com
+email=lukasz.swiatek1996@gmail.com
 
-about=[PL] Wtyczka zapewnia dostęp do EZiUDP prosto z poziomu UI QGIS [EN] Plugin provide access to EZiUDP straight from QGIS UI
-tracker=https://github.com/Rzezimioszek/QGIS-power-EZiUDP/issues
-repository=https://github.com/Rzezimioszek/QGIS-power-EZiUDP
-# End of mandatory metadata
-
-# Recommended items:
+about=Power EZiUDP gives direct access to the Polish register of spatial data sets and services (EZiUDP) kept by GUGiK. Find data sets by TERYT code, unit name, map click (exact boundaries from ULDK) or text filters, then add WMS, WMTS, WFS and WCS layers, browse INSPIRE ATOM feeds and download files, read CSW metadata and load SOS monitoring stations. Works online through the EZiUDP API and offline from a bundled copy of the register. [PL] Wtyczka zapewnia dostęp do EZiUDP prosto z poziomu QGIS: wyszukiwanie zbiorów po TERYT, nazwie jednostki lub wskazaniu na mapie (granice z ULDK), dodawanie warstw WMS/WMTS/WFS/WCS, pobieranie z kanałów ATOM, metadane CSW i stacje SOS. Działa także offline. Źródło danych: GUGiK (EZiUDP, ULDK).
+tracker=https://gitlab.com/Rzezimioszek/power_eziudp/-/issues
+repository=https://gitlab.com/Rzezimioszek/power_eziudp
+homepage=https://gitlab.com/Rzezimioszek/power_eziudp
 
 hasProcessingProvider=no
-# Uncomment the following line and add your changelog:
 changelog= 
+	2.4.1
+		* zgodność z Qt6/QGIS 4: enumy Qgis.MessageLevel z zakresem (wymóg plugins.qgis.org)
+	2.4.0
+	! Wymagany QGIS 3.40 lub nowszy (w tym QGIS 4)
+	Zgodność z regułami repozytorium QGIS:
+		* bezpieczne parsowanie XML (blokada encji), brak przemilczanych wyjątków, uproszczone funkcje
+		* baza offline w profilu QGIS - aktualizacja wtyczki jej nie nadpisuje; kopia dołączona jako tekstowy JSON
+		* komunikaty diagnostyczne w Dzienniku komunikatów QGIS zamiast konsoli
+	Poprawki interfejsu:
+		* lista wyników nie rozszerza się i nie ma poziomego przewijania; domyślny podział pół na pół
+		* akcje zbioru (karta EZiUDP, zbiory organu, Google, zapytanie API) jako przyciski w szczegółach
+		* panel wyszukiwania dopasowuje się do szerokości doku (wąski: zwijane filtry)
+		* granica wskazanej jednostki tylko miga; trwałe podświetlenie - opcja w Ustawieniach
+		* strzałki list rozwijanych i menu jako SVG (zamiast czarnych prostokątów), mniejsze odstępy
+	! Nowy widok wyników: lista kart + panel szczegółów
+		* karty z chipami typów usług i ich liczbą (CSW, WMS, WMTS, WFS, WCS, ATOM, SOS), klik w chip przewija szczegóły
+		* panel szczegółów: usługi wg kategorii z akcjami, metadane zbioru (tematy INSPIRE, przepis, REGON, daty)
+		* filtr, filtr typu usługi, sortowanie; pionowy układ w wąskim panelu
+	Dodano:
+		* stronicowanie WFS (domyślnie 500 obiektów na stronę) w oknie wyboru warstw
+		* wyszukiwarka metadanych CSW GUGiK dla usług wyszukiwania (z identyfikatorem zbioru)
+		* wybór jednostki po nazwie podświetla dokładną granicę z ULDK
+		* dokładna geometria jednostek z ULDK przy wskazaniu na mapie i przybliżaniu (opcja w Ustawieniach: automatycznie / zawsze ULDK / zawsze offline)
+		* podświetlenie wybranej jednostki, niezależne od CRS projektu
+		* zapytania przez sieć QGIS (ustawienia proxy i uwierzytelniania QGIS)
+		* wyszukiwanie, pobieranie list warstw i aktualizacja backupu w tle - QGIS nie zamarza
+		* aktualizacja backupu partiami z paskiem postępu; przy błędzie poprzednia baza zostaje
+		* Enter w polach wyszukiwania uruchamia wyszukiwanie
+	Poprawki:
+		* przybliżanie do TERYT tylko miga granicą, nie zostawia poligonu
+		* naprawiono zamknięcie QGIS po pobraniu pliku z kanału ATOM
+		* panel domyślnie pionowo po prawej stronie; wtyczka pamięta, gdzie go przeniesiesz
+		* przeglądarka kanałów ATOM: zbiory i pliki (format, CRS, rozmiar), pobieranie oraz "Pobierz i dodaj do mapy" (GML, GPKG, SHP, ZIP, GeoTIFF)
+		* metadane zbioru z usługi CSW w panelu szczegółów (tytuł, opis, kontakt, słowa kluczowe, zasięg, zasoby, link do pełnego rekordu)
+		* usługi SOS: oferty i obserwowane wielkości, stacje pomiarowe jako warstwa punktowa, zapytanie GetObservation
+	2.0.6
+	Poprawki:
+		* tabela nie miesza wierszy podczas sortowania
+		* rozpoznawanie typu usługi dla każdego adresu (WMS, WMTS, WFS, WCS, ATOM, SOS, CSW), prefiks "WMS=" opcjonalny
+		* dodawanie warstw WMTS i WCS; poprawne Capabilities (XML), CRS dobierany do projektu
+		* adresy usług z parametrami (np. ?map=) nie są obcinane
+		* przybliżanie do jednostki działa w dowolnym CRS projektu
+		* wyszukiwanie offline filtruje poziom jednostki także bez TERYT, uwzględnia adres
+		* backup przechowuje wszystkie adresy usług
+		* usługi wyszukiwania (CSW) w menu szczegółów
+		* błąd po anulowaniu wyboru jednostki, sprzątanie przy wyłączeniu wtyczki
 	2.0
 	! Nowe UI
 	Dodano:
@@ -77,26 +118,10 @@ changelog=
 	Dodano:
 		* Pierwsze publiczne wydanie
 
-# Tags are comma separated with spaces allowed
-tags=python,eziudp,ewidencja,usługi przetrzenne,wms,wfs,zbiory
+tags=python,eziudp,gugik,inspire,wms,wmts,wfs,wcs,atom,csw,sos,uldk,teryt,ewidencja,usługi danych przestrzennych,poland
 
-homepage=https://github.com/Rzezimioszek
-category=Plugins
+category=Web
 icon=icon1.png
-# experimental flag
 experimental=False
-
-# deprecated flag (applies to the whole plugin, not just a single version)
 deprecated=False
-
-# Since QGIS 3.8, a comma separated list of plugins to be installed
-# (or upgraded) can be specified.
-# Check the documentation for more information.
-# plugin_dependencies=
-
-Category of the plugin: Raster, Vector, Database or Web
-# category=
-
-# If the plugin can run on QGIS Server.
 server=False
-

@@ -8,25 +8,50 @@ Power_EZiUDP
  ***************************************************************************/
 """
 
-from qgis.PyQt.QtCore import QSettings, QTranslator, QCoreApplication, Qt, QUrl, QStringListModel
-from qgis.PyQt.QtGui import QIcon, QDesktopServices, QColor, QCursor
+from qgis.PyQt.QtCore import QSettings, QCoreApplication, Qt, QUrl, QStringListModel
+from qgis.PyQt.QtGui import QIcon, QDesktopServices, QColor
 from qgis.PyQt import QtWidgets
-from qgis.core import (
-    QgsRasterLayer, QgsVectorLayer, QgsProject, QgsFeatureRequest, QgsGeometry,
-    QgsCoordinateTransform, QgsCoordinateReferenceSystem, QgsRectangle, QgsFeature, QgsMessageLog, Qgis
+from .pyqt_compat import (
+    ItemFlag, CheckState, MatchFlag, CursorShape,
+    SelectionBehavior, EditTrigger, ResizeMode,
+    QSizePolicyPolicy, ToolButtonPopupMode, CaseSensitivity,
+    DockWidgetArea
 )
-from qgis.PyQt.QtWidgets import (QDialog, QVBoxLayout, QPushButton, 
-                                QCompleter, QApplication, QToolButton, QMenu,
-                                QTableWidget, QTableWidgetItem, QLineEdit,
-                                QHeaderView, QAbstractItemView, QListWidget, QMessageBox,
-                                QAction)
+from qgis.core import (
+    QgsVectorLayer, QgsProject, QgsCoordinateTransform, QgsCoordinateReferenceSystem,
+    QgsMessageLog, Qgis, QgsGeometry, QgsApplication
+)
+from qgis.PyQt.QtWidgets import (
+    QDialog, QVBoxLayout, QPushButton,
+    QCompleter, QApplication, QToolButton, QMenu,
+    QTableWidget, QTableWidgetItem, QLineEdit,
+    QListWidget, QAction
+)
 from qgis.gui import QgsMapToolEmitPoint, QgsRubberBand
-import os.path, re, requests, sqlite3
+import os.path
+import re
+from html import escape as html_escape
+from urllib.parse import urlencode, quote_plus
 
-from .resources import *
 from .Power_EZiUDP_dockwidget import Power_EZiUDPDockwidget
+from .core import ows
+from .core.teryt import normalize_search_teryt
+from .core.models import Zbior
+from .core import uldk, offline_db, eziudp_api
+from . import layer_loader, net, tasks, units
+from . import service_browsers
 
-import webbrowser
+EZIUDP_API = "https://integracja.gugik.gov.pl/eziudp/api.php"
+DOCK_AREAS = {
+    "right": DockWidgetArea.RightDockWidgetArea,
+    "left": DockWidgetArea.LeftDockWidgetArea,
+    "bottom": DockWidgetArea.BottomDockWidgetArea,
+    "top": DockWidgetArea.TopDockWidgetArea,
+}
+BACKUP_PAGE_SIZE = 2000
+VALIDATOR_URL = "https://walidator.gugik.gov.pl/service"
+VALIDATOR_DATASETS = {"EGIB", "BDOT500", "GESUT", "BDSOG", "RCN"}
+VALIDATOR_COORD_DATASETS = {"RCN", "BDOT500", "GESUT", "BDSOG"}
 
 
 # ===============================
@@ -55,11 +80,11 @@ class LayerSelectionDialog(QDialog):
         self.btn_select_all = QPushButton("Zaznacz wszystko")
         self.btn_deselect_all = QPushButton("Odznacz wszystko")
         self.btn_invert = QPushButton("Odwróć zaznaczenie")
-        
+
         self.btn_select_all.clicked.connect(self.select_all)
         self.btn_deselect_all.clicked.connect(self.deselect_all)
         self.btn_invert.clicked.connect(self.invert_selection)
-        
+
         selection_layout.addWidget(self.btn_select_all)
         selection_layout.addWidget(self.btn_deselect_all)
         selection_layout.addWidget(self.btn_invert)
@@ -69,25 +94,24 @@ class LayerSelectionDialog(QDialog):
         self.table_widget = QTableWidget()
         self.table_widget.setColumnCount(3)
         self.table_widget.setHorizontalHeaderLabels(["", "Tytuł", "Nazwa (identyfikator)"])
-        self.table_widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        self.table_widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        self.table_widget.setSortingEnabled(True)
-        
+        self.table_widget.setSelectionBehavior(SelectionBehavior.SelectRows)
+        self.table_widget.setEditTriggers(EditTrigger.NoEditTriggers)
+
         # Ustawienie szerokości kolumn
         header = self.table_widget.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents) # Kolumna z checkboxem
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch) # Tytuł rozciąga się
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.Interactive) # Nazwę można ręcznie rozszerzyć
+        header.setSectionResizeMode(0, ResizeMode.ResizeToContents)  # Kolumna z checkboxem
+        header.setSectionResizeMode(1, ResizeMode.Stretch)  # Tytuł rozciąga się
+        header.setSectionResizeMode(2, ResizeMode.Interactive)  # Nazwę można ręcznie rozszerzyć
 
         # Wypełnienie tabeli danymi
         for name, title in layers:
             row_position = self.table_widget.rowCount()
             self.table_widget.insertRow(row_position)
-            
+
             # Kolumna 0: Checkbox
             check_item = QTableWidgetItem()
-            check_item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            check_item.setCheckState(Qt.CheckState.Unchecked)
+            check_item.setFlags(ItemFlag.ItemIsUserCheckable | ItemFlag.ItemIsEnabled)
+            check_item.setCheckState(CheckState.Unchecked)
             self.table_widget.setItem(row_position, 0, check_item)
 
             # Kolumna 1: Tytuł
@@ -95,54 +119,76 @@ class LayerSelectionDialog(QDialog):
 
             # Kolumna 2: Nazwa
             self.table_widget.setItem(row_position, 2, QTableWidgetItem(name))
-            
-        self.table_widget.resizeColumnToContents(2) # Dopasuj szerokość kolumny z nazwą
+
+        self.table_widget.resizeColumnToContents(2)  # Dopasuj szerokość kolumny z nazwą
+        self.table_widget.setSortingEnabled(True)  # dopiero po wypełnieniu
         layout.addWidget(self.table_widget)
-        
+
         # 2a. Przycisk kopiowania z menu
         self.btn_copy = QtWidgets.QToolButton()
-        self.btn_copy.setText("Opcje kopiowania...")
-        self.btn_copy.setPopupMode(QtWidgets.QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.btn_copy.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Preferred)
-        
+        self.btn_copy.setText("📋 Kopiuj...")
+        self.btn_copy.setPopupMode(ToolButtonPopupMode.InstantPopup)
+        self.btn_copy.setSizePolicy(QSizePolicyPolicy.Expanding, QSizePolicyPolicy.Preferred)
+
         copy_menu = QMenu(self)
-        
+
         act_sel_titles = QAction("Kopiuj tytuły zaznaczonych", self)
         act_sel_titles.triggered.connect(self.copy_selected_titles)
         copy_menu.addAction(act_sel_titles)
-        
+
         act_all_titles = QAction("Kopiuj tytuły wszystkich", self)
         act_all_titles.triggered.connect(self.copy_all_titles)
         copy_menu.addAction(act_all_titles)
-        
+
         copy_menu.addSeparator()
-        
+
         act_sel_names = QAction("Kopiuj nazwy zaznaczonych", self)
         act_sel_names.triggered.connect(self.copy_selected_names)
         copy_menu.addAction(act_sel_names)
-        
+
         act_all_names = QAction("Kopiuj nazwy wszystkich", self)
         act_all_names.triggered.connect(self.copy_all_names)
         copy_menu.addAction(act_all_names)
-        
+
         copy_menu.addSeparator()
-        
+
         act_sel_names_csv = QAction("Kopiuj nazwy zazn. (bez przestrzeni, przecinek)", self)
         act_sel_names_csv.triggered.connect(self.copy_selected_names_csv_no_ns)
         copy_menu.addAction(act_sel_names_csv)
-        
+
         act_all_names_csv = QAction("Kopiuj nazwy wsz. (bez przestrzeni, przecinek)", self)
         act_all_names_csv.triggered.connect(self.copy_all_names_csv_no_ns)
         copy_menu.addAction(act_all_names_csv)
-        
+
         self.btn_copy.setMenu(copy_menu)
         layout.addWidget(self.btn_copy)
 
-        # 2b. Opcja dla WFS - tylko zasięg widoku
+        # 2b. Opcje dla WFS - tylko zasięg widoku, stronicowanie
         self.cb_extent_only = None
+        self.cb_paging = None
+        self.spin_page_size = None
         if self.service_type == "WFS":
+            settings = QSettings()
             self.cb_extent_only = QtWidgets.QCheckBox("Pobieraj tylko obiekty w zasięgu widoku")
             layout.addWidget(self.cb_extent_only)
+
+            paging_row = QtWidgets.QHBoxLayout()
+            self.cb_paging = QtWidgets.QCheckBox("Stronicowanie – obiektów na stronę:")
+            self.cb_paging.setToolTip(
+                "Pobiera obiekty partiami (WFS 2.0 / GetFeature z COUNT i STARTINDEX).\n"
+                "Pomaga przy usługach z limitem liczby obiektów w odpowiedzi.\n"
+                "Bez zaznaczenia QGIS decyduje na podstawie możliwości serwera.")
+            self.spin_page_size = QtWidgets.QSpinBox()
+            self.spin_page_size.setRange(10, 100000)
+            self.spin_page_size.setSingleStep(100)
+            self.spin_page_size.setValue(settings.value("Power_EZiUDP/wfs_page_size", 500, type=int))
+            self.cb_paging.setChecked(settings.value("Power_EZiUDP/wfs_paging", False, type=bool))
+            self.spin_page_size.setEnabled(self.cb_paging.isChecked())
+            self.cb_paging.toggled.connect(self.spin_page_size.setEnabled)
+            paging_row.addWidget(self.cb_paging)
+            paging_row.addWidget(self.spin_page_size)
+            paging_row.addStretch()
+            layout.addLayout(paging_row)
 
         # 3. Przycisk
         self.btn_ok = QPushButton("Dodaj zaznaczone")
@@ -153,29 +199,29 @@ class LayerSelectionDialog(QDialog):
         """Zaznacza wszystkie widoczne warstwy."""
         for i in range(self.table_widget.rowCount()):
             if not self.table_widget.isRowHidden(i):
-                self.table_widget.item(i, 0).setCheckState(Qt.CheckState.Checked)
+                self.table_widget.item(i, 0).setCheckState(CheckState.Checked)
 
     def deselect_all(self):
         """Odznacza wszystkie widoczne warstwy."""
         for i in range(self.table_widget.rowCount()):
             if not self.table_widget.isRowHidden(i):
-                self.table_widget.item(i, 0).setCheckState(Qt.CheckState.Unchecked)
+                self.table_widget.item(i, 0).setCheckState(CheckState.Unchecked)
 
     def invert_selection(self):
         """Odwraca zaznaczenie widocznych warstw."""
         for i in range(self.table_widget.rowCount()):
             if not self.table_widget.isRowHidden(i):
                 item = self.table_widget.item(i, 0)
-                if item.checkState() == Qt.CheckState.Checked:
-                    item.setCheckState(Qt.CheckState.Unchecked)
+                if item.checkState() == CheckState.Checked:
+                    item.setCheckState(CheckState.Unchecked)
                 else:
-                    item.setCheckState(Qt.CheckState.Checked)
+                    item.setCheckState(CheckState.Checked)
 
     def copy_selected_titles(self):
         """Kopiuje tytuły zaznaczonych warstw do schowka."""
         titles = []
         for i in range(self.table_widget.rowCount()):
-            if self.table_widget.item(i, 0).checkState() == Qt.CheckState.Checked:
+            if self.table_widget.item(i, 0).checkState() == CheckState.Checked:
                 titles.append(self.table_widget.item(i, 1).text())
         copy_to_clipboard("\n".join(titles))
 
@@ -188,7 +234,7 @@ class LayerSelectionDialog(QDialog):
         """Kopiuje nazwy zaznaczonych warstw do schowka."""
         names = []
         for i in range(self.table_widget.rowCount()):
-            if self.table_widget.item(i, 0).checkState() == Qt.CheckState.Checked:
+            if self.table_widget.item(i, 0).checkState() == CheckState.Checked:
                 names.append(self.table_widget.item(i, 2).text())
         copy_to_clipboard("\n".join(names))
 
@@ -201,7 +247,7 @@ class LayerSelectionDialog(QDialog):
         """Kopiuje zaznaczone nazwy bez przestrzeni nazw, oddzielone przecinkami."""
         names = []
         for i in range(self.table_widget.rowCount()):
-            if self.table_widget.item(i, 0).checkState() == Qt.CheckState.Checked:
+            if self.table_widget.item(i, 0).checkState() == CheckState.Checked:
                 name = self.table_widget.item(i, 2).text()
                 if ":" in name:
                     name = name.split(":")[-1]
@@ -224,19 +270,21 @@ class LayerSelectionDialog(QDialog):
         for row in range(self.table_widget.rowCount()):
             title_item = self.table_widget.item(row, 1)
             name_item = self.table_widget.item(row, 2)
-            
+
             # Sprawdź, czy tekst filtra pasuje do tytułu lub nazwy
-            matches = (filter_text in title_item.text().lower() or 
-                       filter_text in name_item.text().lower())
-            
+            matches = (
+                filter_text in title_item.text().lower() or
+                filter_text in name_item.text().lower()
+            )
+
             self.table_widget.setRowHidden(row, not matches)
 
     def get_selected(self):
         """Zwraca listę NAZW (identyfikatorów) zaznaczonych warstw."""
         selected_names = []
         for i in range(self.table_widget.rowCount()):
-            item = self.table_widget.item(i, 0) # Item z checkboxem
-            if item.checkState() == Qt.CheckState.Checked:
+            item = self.table_widget.item(i, 0)  # Item z checkboxem
+            if item.checkState() == CheckState.Checked:
                 # Pobierz nazwę warstwy z trzeciej kolumny (indeks 2)
                 layer_name = self.table_widget.item(i, 2).text()
                 selected_names.append(layer_name)
@@ -248,160 +296,121 @@ class LayerSelectionDialog(QDialog):
             return self.cb_extent_only.isChecked()
         return False
 
+    def page_size(self):
+        """Rozmiar strony WFS albo None (stronicowanie wyłączone). Zapamiętuje wybór."""
+        if self.cb_paging is None:
+            return None
+        settings = QSettings()
+        settings.setValue("Power_EZiUDP/wfs_paging", self.cb_paging.isChecked())
+        settings.setValue("Power_EZiUDP/wfs_page_size", self.spin_page_size.value())
+        return self.spin_page_size.value() if self.cb_paging.isChecked() else None
+
 
 # ===============================
 # NARZĘDZIE KLIKNIĘCIA NA MAPIE
 # ===============================
 class PointTool(QgsMapToolEmitPoint):
+    """Jednorazowe wskazanie punktu; po kliknięciu przywraca poprzednie narzędzie mapy."""
+
     def __init__(self, iface, callback):
-        super().__init__(iface.mapCanvas())
+        canvas = iface.mapCanvas()
+        super().__init__(canvas)
         self.iface = iface
         self.callback = callback
+        previous = canvas.mapTool()
+        self.previous_tool = None if isinstance(previous, PointTool) else previous
 
     def canvasReleaseEvent(self, event):
         point = self.toMapCoordinates(event.pos())
+        canvas = self.iface.mapCanvas()
+        try:
+            if self.previous_tool is not None:
+                canvas.setMapTool(self.previous_tool)
+            else:
+                canvas.unsetMapTool(self)
+        except RuntimeError:  # poprzednie narzędzie zostało usunięte
+            canvas.unsetMapTool(self)
         self.callback(point)
-        self.iface.mapCanvas().unsetMapTool(self)
 
 
 # ===============================
 # FUNKCJE OBSŁUGI GETCAPABILITIES
 # ===============================
-def fetch_capabilities(url: str):
-    """Pobiera dokument GetCapabilities i zwraca listę nazw warstw oraz typ usługi."""
-    try:
-        if "SERVICE=WFS" in url.upper():
-            service_type = "WFS"
-        elif "SERVICE=WMS" in url.upper():
-            service_type = "WMS"
-        else:
-            if "wfs" in url.lower():
-                service_type = "WFS"
-                url = url.split("?")[0]
-                url += "?SERVICE=WFS&REQUEST=GetCapabilities"
+def validate_service(url, teryt, baza, typ, iface=None):
+    """Otwiera walidator GUGiK dla usługi (parametry kodowane w adresie)."""
+    params = {"url": ows.strip_service_params(url), "typ": typ, "dane": baza, "teryt": teryt}
+    validate_url = f"{VALIDATOR_URL}?{urlencode(params)}"
+    QgsMessageLog.logMessage(f"Walidacja usługi: {validate_url}", "Power_EZiUDP", Qgis.MessageLevel.Info)
+    QDesktopServices.openUrl(QUrl(validate_url))
+
+
+def add_layers_from_service(ref, iface, parent=None):
+    """Pobiera Capabilities (w tle), pokazuje wybór warstw i dodaje je do projektu."""
+    iface.messageBar().pushMessage("EZiUDP", f"Pobieram listę warstw {ref.kind}…", duration=3)
+
+    def work(_task):
+        return layer_loader.fetch_capabilities(ref)
+
+    def done(error, result):
+        if error is not None:
+            if getattr(error, "ssl_error", False):
+                iface.messageBar().pushWarning(
+                    "EZiUDP",
+                    f"Błąd weryfikacji certyfikatu SSL dla {ref.url}. Jeśli ufasz serwerowi, "
+                    "wyłącz 'weryfikuj certyfikaty SSL' w zakładce Ustawienia i spróbuj ponownie.")
             else:
-                service_type = "WMS"
-                url = url.split("?")[0]
-                url += "?SERVICE=WMS&REQUEST=GetCapabilities"
+                iface.messageBar().pushWarning("EZiUDP", f"Nie udało się pobrać listy warstw {ref.kind}: {error}")
+            return
+        caps, _cap_url = result
+        _choose_and_add_layers(ref, caps, iface, parent)
 
-        response = requests.get(url, timeout=10, verify=False)
-        # response.raise_for_status()
-        try:
-            raw = response.content
-            text = raw.decode('utf-8', errors='replace')
-        except:
-            text = response.text
+    tasks.run_task(f"EZiUDP: GetCapabilities {ref.kind}", work, done)
 
-        names = re.findall(r"<Name.*?>(.*?)</Name>", text)
-        titles = re.findall(r"<Title.*?>(.*?)</Title>", text)
-        if len(titles) > len(names):
-            titles = titles[-len(names):]
 
-        layers = list(zip(names, titles))
-        return layers, service_type
-    except Exception as e:
-        print("Błąd pobierania GetCapabilities:", e)
-        return [], url
-
-def validate_service(url, teryt, baza, iface):
-
-    if 'service=WFS' in url:
-        typ = "wfs"
-    else:
-        typ= "wms"
-
-    wzorzec = r'\((.*?)\)'
-    dane= re.findall(wzorzec, baza)[0]
-
-    url = url.split("?")[0]
-
-    validate_url = f" https://walidator.gugik.gov.pl/service?url={url}&typ={typ}&dane={dane}&teryt={teryt}"
-    QgsMessageLog.logMessage(f"Walidacja usługi: {validate_url}", "Power_EZiUDP", Qgis.Info)
-    # iface.messageBar().pushWarning("EZiUDP", f"{validate_url}")
-    webbrowser.open_new(validate_url)
-    # QDesktopServices.openUrl(QUrl(validate_url))
-
-def add_layers_from_service(url: str, iface):
-
-        
-
-    # url = url.split("?")[0] if "?" in url else url
-    layers, service_type = fetch_capabilities(url)
-    if not layers:
-        iface.messageBar().pushWarning("EZiUDP", f"Nie udało się pobrać listy warstw z\nURL:{url}")
+def _choose_and_add_layers(ref, caps, iface, parent=None):
+    dlg = LayerSelectionDialog([(item.name, item.title) for item in caps.layers], ref.kind, parent)
+    if caps.title:
+        dlg.setWindowTitle(f"Wybierz warstwy - {caps.title}")
+    if not dlg.exec():
+        return
+    names = dlg.get_selected()
+    if not names:
+        iface.messageBar().pushInfo("EZiUDP", "Nie wybrano żadnych warstw.")
         return
 
-    dlg = LayerSelectionDialog(layers, service_type)
-    if dlg.exec():
-        selected_layer_names = dlg.get_selected() # Teraz dostajemy czystą listę nazw
-        restrict_extent = dlg.is_extent_restricted()
-        if not selected_layer_names:
-            iface.messageBar().pushInfo("EZiUDP", "Nie wybrano żadnych warstw.")
-            return
+    QApplication.setOverrideCursor(CursorShape.WaitCursor)
+    try:
+        added, failed = layer_loader.add_layers(ref, caps, names, dlg.is_extent_restricted(), dlg.page_size())
+    finally:
+        QApplication.restoreOverrideCursor()
 
-        # Pętla jest teraz znacznie prostsza
-        for layer_name in selected_layer_names:
-            if service_type == "WMS":
-                clean_url = re.sub(r"[?&]request=GetCapabilities", "", url, flags=re.I)
-                clean_url = re.sub(r"[?&]service=WMS", "", clean_url, flags=re.I)
-                base_url = clean_url.split("?")[0]
-                layer_url = f"url={base_url}?service=WMS&request=GetMap&layers={layer_name}&styles=&format=image/png&crs=EPSG:2180"
-                rlayer = QgsRasterLayer(layer_url, layer_name, "wms")
-                if rlayer.isValid():
-                    QgsProject.instance().addMapLayer(rlayer)
-                else:
-                    iface.messageBar().pushWarning("EZiUDP", f"Nie udało się dodać WMS: {layer_name}")
+    if failed:
+        shown = ", ".join(failed[:5]) + (" …" if len(failed) > 5 else "")
+        iface.messageBar().pushWarning(
+            "EZiUDP", f"Nie udało się dodać {len(failed)} z {len(names)} warstw {ref.kind}: {shown}")
+    elif added:
+        iface.messageBar().pushSuccess("EZiUDP", f"Dodano warstw {ref.kind}: {len(added)}")
 
-            elif service_type == "WFS":
-                # Próba z wersją 2.0.0, a potem fallback na 1.1.0
-                base_url = url.split('?')[0]
-                
-                # Budowanie URI dla WFS z uwzględnieniem ograniczenia zasięgu
-                # W QGIS dla dostawcy WFS używamy formatu: url='...' typename='...'
-                uri_params = [
-                    f"url='{base_url}'",
-                    f"typename='{layer_name}'"
-                ]
-                
-                if restrict_extent:
-                    uri_params.append("restrictToRequestBBOX='1'")
-                
-                # Próba z wersją 2.0.0
-                uri_2_0 = " ".join(uri_params + ["version='2.0.0'"])
-                vlayer = QgsVectorLayer(uri_2_0, layer_name, "WFS")
-                
-                if vlayer.isValid():
-                    QgsProject.instance().addMapLayer(vlayer)
-                else:
-                    # Fallback na 1.1.0
-                    uri_1_1 = " ".join(uri_params + ["version='1.1.0'"])
-                    vlayer = QgsVectorLayer(uri_1_1, layer_name, "WFS")
-                    if vlayer.isValid():
-                        QgsProject.instance().addMapLayer(vlayer)
-                    else:
-                        # Ostatnia próba - auto
-                        uri_auto = " ".join(uri_params + ["version='auto'"])
-                        vlayer = QgsVectorLayer(uri_auto, layer_name, "WFS")
-                        if vlayer.isValid():
-                            QgsProject.instance().addMapLayer(vlayer)
-                        else:
-                            iface.messageBar().pushWarning("EZiUDP", f"Nie udało się dodać WFS: {layer_name}")
 
 def copy_to_clipboard(text: str):
     clipboard = QApplication.clipboard()
     clipboard.setText(text)
 
 
-
 class TerytSelectionDialog(QDialog):
     """Okno wyboru jednostki TERYT z podświetleniem na mapie.
        Pokazuje na liście: TERYT — NAZWA (RODZAJ)
     """
-    def __init__(self, iface, layer, teryt_features):
+
+    def __init__(self, iface, layer, teryt_features, use_uldk=False):
         super().__init__()
         self.iface = iface
         self.layer = layer
         self.teryt_features = teryt_features  # lista QgsFeature
+        # dokładna geometria z ULDK (wg ustawień); geometria warstwy offline tylko jako zapas
+        self.use_uldk = use_uldk
+        self._uldk_units = {}       # wiersz -> Unit (EPSG:2180)
+        self._pending_row = -1
         self.setWindowTitle("Wybór jednostki TERYT")
         self.resize(420, 340)
 
@@ -410,7 +419,9 @@ class TerytSelectionDialog(QDialog):
         # Wypełnienie listy: pokaż TERYT — NAZWA (RODZAJ) jeśli pola są dostępne
         for f in teryt_features:
             code = str(f["TERYT"]) if "TERYT" in f.fields().names() else ""
-            name = str(f["NAZWA"]) if "NAZWA" in f.fields().names() else (str(f["NAZWA"]) if "Nazwa" in f.fields().names() else "")
+            field_names = f.fields().names()
+            name_field = next((n for n in ("NAZWA", "Nazwa", "JPT_NAZWA_") if n in field_names), None)
+            name = str(f[name_field]) if name_field else ""
             kind = str(f["RODZAJ"]) if "RODZAJ" in f.fields().names() else ""
             display = f"{code} — {name}"
             if kind:
@@ -424,7 +435,7 @@ class TerytSelectionDialog(QDialog):
         self.setLayout(layout)
 
         # RubberBand do podświetlenia (półprzezroczyste wypełnienie + obwódka)
-        self.rubber = QgsRubberBand(self.iface.mapCanvas())#, geometryType=QgsRubberBand.Polygon)
+        self.rubber = QgsRubberBand(self.iface.mapCanvas())
         self.rubber.setFillColor(QColor(255, 255, 0, 80))   # półprzezroczyste wypełnienie
         self.rubber.setColor(QColor(255, 200, 0, 200))      # obwódka
         self.rubber.setWidth(2)
@@ -433,22 +444,62 @@ class TerytSelectionDialog(QDialog):
         self.list_widget.currentRowChanged.connect(self.highlight_feature)
 
     def highlight_feature(self, index):
-        """Podświetla aktualnie zaznaczony obiekt i zoomuje do niego."""
+        """Podświetla zaznaczoną jednostkę (ULDK lub offline) i przybliża do niej."""
+        if self.rubber is None:
+            return
         self.rubber.reset()
         if index < 0 or index >= len(self.teryt_features):
             return
         feature = self.teryt_features[index]
-        geom = feature.geometry()
-        if geom is None or geom.isEmpty():
+        level = uldk.level_from_teryt(str(feature["TERYT"]))
+        if not self.use_uldk or level is None:
+            self._show_geometry(feature.geometry(), self.layer.crs())
+        elif index in self._uldk_units:
+            self._show_geometry(self._uldk_units[index].geometry, units.CRS_2180)
+        else:
+            self._fetch_uldk(index, feature, level)
+
+    def _fetch_uldk(self, index, feature, level):
+        teryt = str(feature["TERYT"])
+        self._pending_row = index
+        self.setWindowTitle("Wybór jednostki TERYT – pobieram granicę z ULDK…")
+
+        def work(_task):
+            return units.uldk_by_id(teryt, level)
+
+        def done(error, unit):
+            if self.rubber is None:
+                return  # okno zamknięte
+            self.setWindowTitle("Wybór jednostki TERYT")
+            if error is None:
+                self._uldk_units[index] = unit
+            if self._pending_row != index:
+                return  # w międzyczasie zaznaczono inną jednostkę
+            if error is None:
+                self._show_geometry(unit.geometry, units.CRS_2180)
+            else:
+                QgsMessageLog.logMessage(f"ULDK ({teryt}): {error}", "Power_EZiUDP", Qgis.MessageLevel.Warning)
+                self._show_geometry(feature.geometry(), self.layer.crs())
+
+        tasks.run_task(f"EZiUDP: ULDK – jednostka {teryt}", work, done)
+
+    def _show_geometry(self, geom, crs):
+        if self.rubber is None or geom is None or geom.isEmpty():
             return
-        self.rubber.setToGeometry(geom, self.layer)
-        try:
-            self.iface.mapCanvas().zoomToFeatureIds(self.layer, [feature.id()])
-        except Exception:
-            # fallback: ustaw widok na bounding box
-            bbox = geom.boundingBox()
-            self.iface.mapCanvas().setExtent(bbox)
-            self.iface.mapCanvas().refresh()
+        canvas = self.iface.mapCanvas()
+        g = QgsGeometry(geom)
+        dest = canvas.mapSettings().destinationCrs()
+        if crs != dest:
+            g.transform(QgsCoordinateTransform(crs, dest, QgsProject.instance()))
+        self.rubber.setToGeometry(g, None)
+        rect = g.boundingBox()
+        rect.scale(1.1)
+        canvas.setExtent(rect)
+        canvas.refresh()
+
+    def selected_uldk_unit(self):
+        """Jednostka z ULDK dla zaznaczonego wiersza, jeśli już pobrana."""
+        return self._uldk_units.get(self.list_widget.currentRow())
 
     def get_selected_teryt(self):
         row = self.list_widget.currentRow()
@@ -456,22 +507,31 @@ class TerytSelectionDialog(QDialog):
             return None
         return str(self.teryt_features[row]["TERYT"])
 
+    def get_selected_feature(self):
+        row = self.list_widget.currentRow()
+        return self.teryt_features[row] if row >= 0 else None
+
     def on_accept(self):
-        """Zatwierdzenie wyboru + wyczyszczenie zaznaczenia"""
-        # resetuj wizualne zaznaczenie natychmiast
-        try:
-            self.rubber.reset()
-        except Exception:
-            pass
         self.accept()
 
+    def done(self, result):
+        """Wywoływane dla OK, Esc i zamknięcia okna - zawsze sprząta podświetlenie."""
+        self._clear_highlight()
+        super().done(result)
+
     def closeEvent(self, event):
-        try:
-            self.rubber.reset()
-        except Exception:
-            pass
+        self._clear_highlight()
         super().closeEvent(event)
 
+    def _clear_highlight(self):
+        if self.rubber is None:
+            return
+        try:
+            self.rubber.reset()
+            self.iface.mapCanvas().scene().removeItem(self.rubber)
+        except RuntimeError as e:  # mapa usunięta przy zamykaniu QGIS
+            QgsMessageLog.logMessage(f"TerytSelectionDialog: {e}", "Power_EZiUDP", Qgis.MessageLevel.Info)
+        self.rubber = None
 
 
 # ===============================
@@ -488,33 +548,42 @@ class Power_EZiUDP:
         self.toolbar.setObjectName(u'Power_EZiUDP')
         self.pluginIsActive = False
         self.dockwidget = None
-        self.debug = QSettings().value("Power_EZiUDP/debug", False, type=bool) # NEW
+        self.point_tool = None
+        self.unit_highlight = None
+        self.layer_level = "powiaty"     # poziom jednostek aktualnie wczytanej warstwy GeoJSON
+        self._search_running = False
+        self._update_running = False
+        self.debug = QSettings().value("Power_EZiUDP/debug", False, type=bool)  # NEW
 
-        self.db_path = os.path.join(self.plugin_dir, "backup.sqlite")
+        # Baza offline w profilu QGIS - aktualizacja wtyczki jej nie nadpisuje.
+        # Wtyczka dostarcza kopię jako tekstowy backup.json (bez plików binarnych w paczce).
+        self.db_path = os.path.join(QgsApplication.qgisSettingsDirPath(), "Power_EZiUDP", "backup.sqlite")
+        self.bundled_backup = os.path.join(self.plugin_dir, "backup.json")
         self.init_db()
         # Wczytaj warstwę GeoJSON z TERYT (jeśli istnieje)
         self.layer_teryt = None
         geojson_path = os.path.join(self.plugin_dir, "powiaty.geojson")
         if os.path.exists(geojson_path):
             self.layer_teryt = QgsVectorLayer(geojson_path, "TERYT_zasiegi", "ogr")
-            
 
     def load_teryt_layer(self):
         rodzaj = self.dockwidget.comboBox.currentText()
-        # poprawka wyszukująca tylko warstwy, które powinnny być
-        if rodzaj in ["powiaty", "gminy", "wojewodztwa"]: 
+        # dla "jednostki centralne" zostaje poprzednia warstwa
+        if rodzaj in ["powiaty", "gminy", "wojewodztwa"]:
             path = os.path.join(self.plugin_dir, f"{rodzaj}.geojson")
-            self.layer_teryt = QgsVectorLayer(path, rodzaj, "ogr")
-
-            if not self.layer_teryt.isValid():
+            layer = QgsVectorLayer(path, rodzaj, "ogr")
+            if not layer.isValid():
                 QtWidgets.QMessageBox.warning(None, "Błąd", f"Nie udało się wczytać warstwy {path}")
-
+                return
+            self.layer_teryt = layer
+            self.layer_level = rodzaj
 
     def tr(self, message):
         return QCoreApplication.translate('Power_EZiUDP', message)
 
-    def add_action(self, icon_path, text, callback, parent=None):
-        icon = QIcon(icon_path)
+    def add_action(self, icon, text, callback, parent=None):
+        if isinstance(icon, str):
+            icon = QIcon(icon)
         action = QAction(icon, text, parent)
         action.triggered.connect(callback)
         self.toolbar.addAction(action)
@@ -523,34 +592,45 @@ class Power_EZiUDP:
         return action
 
     def initGui(self):
-        icon_path = ':/plugins/Power_EZiUDP/icon.png'
+        icon_path = os.path.join(self.plugin_dir, 'icon.png')
         self.add_action(icon_path, text=self.tr(u'EZiUDP'), callback=self.run, parent=self.iface.mainWindow())
 
     def onClosePlugin(self):
         """Reakcja na zamknięcie dockwidgetu"""
         try:
             self.dockwidget.closingPlugin.disconnect(self.onClosePlugin)
-        except Exception:
-            pass
+        except (TypeError, RuntimeError):  # sygnał nie był połączony
+            self.log("closingPlugin nie był połączony")
         self.pluginIsActive = False
         if self.dockwidget:
             self.dockwidget.hide()
 
-    
     def unload(self):
         self.pluginIsActive = False
+        tasks.cancel_all()
+        canvas = self.iface.mapCanvas()
+        if self.point_tool is not None and canvas.mapTool() == self.point_tool:
+            canvas.unsetMapTool(self.point_tool)
+        self.point_tool = None
+        if self.unit_highlight is not None:
+            self.unit_highlight.remove()
+            self.unit_highlight = None
         for action in self.actions:
             self.iface.removePluginMenu(self.menu, action)
             self.iface.removeToolBarIcon(action)
-        del self.toolbar
+        self.actions = []
+        if self.dockwidget is not None:
+            self.iface.removeDockWidget(self.dockwidget)
+            self.dockwidget.deleteLater()
+            self.dockwidget = None
+        if self.toolbar is not None:
+            self.toolbar.deleteLater()
+            self.toolbar = None
 
-    def log(self, message, level=Qgis.Info):
-        """Loguje wiadomość jeśli debug=True; zawsze drukuje do konsoli dla devów."""
-        if self.debug:
+    def log(self, message, level=Qgis.MessageLevel.Info):
+        """Ostrzeżenia i błędy zawsze trafiają do Dziennika komunikatów QGIS, informacje - w trybie debug."""
+        if self.debug or level != Qgis.MessageLevel.Info:
             QgsMessageLog.logMessage(str(message), "Power_EZiUDP", level)
-        else:
-            # dla widoczności w konsoli programisty również print
-            print(message)
 
     def build_completer_for_layer(self):
         """Zbuduj i przypisz QCompleter do terytInput na podstawie obecnej layer_teryt."""
@@ -559,7 +639,7 @@ class Power_EZiUDP:
         names = []
         # preferowane pole nazwy: 'NAZWA' lub 'JPT_NAZWA_' lub 'nazwa'
         name_field = None
-        for candidate in ("NAZWA","Nazwa"):
+        for candidate in ("NAZWA", "Nazwa"):
             if candidate in self.layer_teryt.fields().names():
                 name_field = candidate
                 break
@@ -575,712 +655,804 @@ class Power_EZiUDP:
         model = QStringListModel(names)
         completer = QCompleter()
         completer.setModel(model)
-        completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
-        completer.setFilterMode(Qt.MatchFlag.MatchStartsWith)
+        completer.setCaseSensitivity(CaseSensitivity.CaseInsensitive)
+        completer.setFilterMode(MatchFlag.MatchStartsWith)
         self.dockwidget.terytInput.setCompleter(completer)
         # zapamiętaj referencję jeśli potrzeba
         self._teryt_completer = completer
 
-
-
     # ===============================
     # OBSŁUGA KLIKNIĘCIA I TERYT
     # ===============================
+
     def activate_point_tool(self):
-        if not self.layer_teryt:
-            QtWidgets.QMessageBox.warning(None, "Brak warstwy", "Brak warstwy GeoJSON z zasięgami TERYT.")
-            return
-        
         self.iface.messageBar().pushMessage("EZiUDP", "Wskaż punkt na mapie, aby ustalić TERYT", duration=4)
         self.point_tool = PointTool(self.iface, self.point_selected)
         self.iface.mapCanvas().setMapTool(self.point_tool)
 
-    def point_selected(self, point):
-        print(f"Kliknięto: {point.x():.2f}, {point.y():.2f}")
-
+    def _current_level(self):
         rodzaj = self.dockwidget.comboBox.currentText()
-        # teryt = self.get_teryt_from_point(point, rodzaj)
-        # self.dockwidget.lineEditTeryt.setText(teryt)
+        return rodzaj if rodzaj in uldk.LEVELS else self.layer_level
 
-        # self.load_teryt_layer() nie ma potrszeby ładowania przy każdym kliku
-
-        if not self.layer_teryt:
-            QtWidgets.QMessageBox.warning(None, "Brak warstwy", "Nie wczytano warstwy TERYT.")
+    def point_selected(self, point):
+        """Punkt w CRS mapy -> jednostka (ULDK lub offline, wg ustawień) -> wyszukiwanie."""
+        level = self._current_level()
+        pt_2180 = units.to_2180(point, units.canvas_crs(self.canvas))
+        source = units.geometry_source()
+        if source == units.SOURCE_OFFLINE:
+            self._pick_offline(pt_2180, level)
             return
 
-        crs_src = self.iface.mapCanvas().mapSettings().destinationCrs()
-        crs_dst = self.layer_teryt.crs()
-        transform = QgsCoordinateTransform(crs_src, crs_dst, QgsProject.instance())
-        point_layer_crs = transform.transform(point)
-        # geom = QgsGeometry.fromPointXY(point_layer_crs)
+        self.iface.messageBar().pushMessage("EZiUDP", "Pobieram jednostkę z ULDK…", duration=2)
 
-        # for f in self.layer_teryt.getFeatures(QgsFeatureRequest().setFilterRect(geom.boundingBox())):
-        #     if f.geometry().intersects(geom):
-        #         teryt = f["TERYT"]
-        #         self.dockwidget.terytInput.setText(str(teryt))
-        #         self.iface.messageBar().pushMessage("EZiUDP", f"Znaleziono jednostkę: {teryt}", duration=4)
-        #         self.search_eziudp()
-        #         return
+        def work(_task):
+            return units.uldk_at_point(pt_2180.x(), pt_2180.y(), level)
 
-        # Znajdź wszystkie obiekty, które przecinają punkt
-        rect = QgsRectangle(point_layer_crs.x() - 0.01, point_layer_crs.y() - 0.01,
-                            point_layer_crs.x() + 0.01, point_layer_crs.y() + 0.01)
-        
-        teryt_list = []
-        for feat in self.layer_teryt.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
-            geom = feat.geometry()
-            if geom.contains(point_layer_crs):
-                teryt = feat["TERYT"] if "TERYT" in feat.fields().names() else None
-                if teryt:
-                    teryt_list.append(teryt)
+        def done(error, unit):
+            if self.dockwidget is None:
+                return
+            if error is None:
+                self._apply_unit(unit)
+            elif isinstance(error, uldk.UldkError):
+                self.iface.messageBar().pushInfo("EZiUDP", f"ULDK: {error}")
+            elif source == units.SOURCE_AUTO:
+                self.log(f"ULDK niedostępne: {error}", Qgis.MessageLevel.Warning)
+                self.iface.messageBar().pushWarning(
+                    "EZiUDP", "ULDK niedostępne – używam uproszczonej geometrii offline.")
+                self._pick_offline(pt_2180, level)
+            else:
+                self.iface.messageBar().pushWarning("EZiUDP", f"Nie udało się pobrać jednostki z ULDK: {error}")
 
-        # Reakcja w zależności od liczby trafień
-        if not teryt_list:
+        tasks.run_task("EZiUDP: ULDK – jednostka we wskazanym punkcie", work, done)
+
+    def _pick_offline(self, pt_2180, level):
+        if not self.layer_teryt or not self.layer_teryt.isValid():
+            QtWidgets.QMessageBox.warning(None, "Brak warstwy", "Nie wczytano warstwy zasięgów jednostek.")
+            return
+        features = units.offline_features_at_point(self.layer_teryt, pt_2180)
+        if not features:
             QtWidgets.QMessageBox.information(None, "EZiUDP", "Nie znaleziono jednostki dla wskazanego punktu.")
             return
-        
-        if len(teryt_list) == 1:
-            selected_teryt = teryt_list[0]
-        else:
-            # selected_teryt, ok = QtWidgets.QInputDialog.getItem(
-            #    None,
-            #    "Wybór jednostki",
-            #    "Znaleziono kilka jednostek w otoczeniu wybranego punktu.\nWybierz numer TERYT:",
-            #    teryt_list,
-            #    0,
-            #    False
-            # )
-
-            # Pobierz pełne featury zamiast samych kodów
-            features = []
-            for feat in self.layer_teryt.getFeatures(QgsFeatureRequest().setFilterRect(rect)):
-                geom = feat.geometry()
-                if geom.contains(point_layer_crs):
-                    features.append(feat)
-
+        feature = features[0]
+        if len(features) > 1:
             dlg = TerytSelectionDialog(self.iface, self.layer_teryt, features)
-            if dlg.exec():
-                selected_teryt = dlg.get_selected_teryt()
-                if not selected_teryt:
-                    return
-                    if not ok:
-                        return
+            if not dlg.exec():
+                return  # anulowano wybór
+            feature = dlg.get_selected_feature()
+            if feature is None:
+                return
+        self._apply_unit(units.offline_unit(self.layer_teryt, feature, self.layer_level))
 
+    def _apply_unit(self, unit, search=True):
+        """Podświetla jednostkę, wpisuje TERYT i (opcjonalnie) wyszukuje zbiory."""
+        if self.unit_highlight is not None:
+            self._show_unit_geometry(unit.geometry)
+        source = uldk.ATTRIBUTION_SHORT if unit.source == "ULDK" else "geometria uproszczona (offline)"
+        label = f"{unit.name} ({unit.teryt})" if unit.name else unit.teryt
+        self.iface.messageBar().pushMessage("EZiUDP", f"Wybrano: {label} · {source}", duration=6)
+        if search:
+            self.dockwidget.terytInput.setText(unit.teryt)
+            self.search_eziudp()
 
-        # Ustaw numer w interfejsie
-        self.dockwidget.terytInput.setText(selected_teryt)
-        self.iface.messageBar().pushMessage("EZiUDP", f"Wybrano TERYT: {selected_teryt}", duration=4)
-        self.search_eziudp()
+    def _show_unit_geometry(self, geom_2180):
+        """Pokazuje granicę jednostki: domyślnie mignięcie, opcjonalnie trwałe podświetlenie."""
+        if self.unit_highlight is None:
+            return
+        if units.keep_highlight():
+            self.unit_highlight.show(geom_2180)
+        else:
+            self.unit_highlight.clear()
+            self._flash(geom_2180)
 
-
-        # QtWidgets.QMessageBox.information(None, "Brak", "Nie znaleziono jednostki administracyjnej dla tego punktu.")
+    def _clear_unit_highlight(self):
+        if self.unit_highlight is not None:
+            self.unit_highlight.clear()
 
     # ===============================
     # WYSZUKIWANIE EZiUDP
     # ===============================
+
+    def _resolve_teryt_input(self, user_text, jedn):
+        """Tekst z pola TERYT -> kod. Nazwa jednostki otwiera okno wyboru; None = anulowano."""
+        if not re.search(r"[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]", user_text) or jedn == "jednostki centralne":
+            return user_text
+        query = user_text
+        if jedn == "powiaty" and "powiat" not in user_text.lower():
+            query = f"powiat {user_text}"
+        return self.search_by_name_and_show_dialog(query)
+
     def search_eziudp(self):
-        user_text = self.dockwidget.terytInput.text().strip()
-        adres_text = self.dockwidget.adresInput.text().strip()
-        fraz_text = self.dockwidget.frazInput.text().strip()
-        organ_text = self.dockwidget.jednInput.text().strip()
-        jedn = self.dockwidget.comboBox.currentText()
+        """Puste pola = wszystkie zbiory wybranego rodzaju jednostek (zgodnie z changelogiem 1.2)."""
+        if self._search_running:
+            self.iface.messageBar().pushInfo("EZiUDP", "Trwa wyszukiwanie…")
+            return
+        dw = self.dockwidget
+        jedn = dw.comboBox.currentText()
+        teryt = self._resolve_teryt_input(dw.terytInput.text().strip(), jedn)
+        if teryt is None:
+            return
+        teryt, rodzaj = normalize_search_teryt(teryt, jedn)
+        organ, fraza, adres = (w.text().strip() for w in (dw.jednInput, dw.frazInput, dw.adresInput))
+        url = eziudp_api.search_url(teryt, rodzaj, organ, fraza, adres)
+        offline_args = (teryt, organ, fraza, rodzaj, adres)
 
-        if not user_text and not adres_text and not fraz_text and not organ_text:
-            if jedn != "jednostki centralne":
-                QtWidgets.QMessageBox.warning(None, "Błąd", "Podaj numer TERYT lub nazwę jednostki.")
-            
+        if dw.checkForceOffline.isChecked():
+            self._show_results(self._load_from_db(*offline_args), url, "offline")
+            return
 
-            
-        if re.search(r"[A-Za-zĄĆĘŁŃÓŚŹŻąćęłńóśźż]", user_text):
-            if jedn == "powiaty" and "powiat" not in user_text:
-                sel = self.search_by_name_and_show_dialog(f"powiat {user_text}")
-            else:
-                sel = self.search_by_name_and_show_dialog(user_text)
-            if not sel:
+        self._set_search_busy(True)
+        self.log(f"API Request: {url}")
+
+        def work(_task):
+            return eziudp_api.zbiory_from_response(net.http_get(url, timeout=30).json(), rodzaj)
+
+        def done(error, zbiory):
+            if self.dockwidget is None:
                 return
-            # sel jest teraz wybranym TERYT (kod). Kontynuuj dalej z sel jako teryt.
-            teryt = sel
-        else:
-            # normalne zachowanie: interpretuj jako numer teryt
-            teryt = user_text
+            self._set_search_busy(False)
+            if error is None:
+                self._show_results(zbiory, url, "online")
+                return
+            self.log(f"API Error: {error}", Qgis.MessageLevel.Critical)
+            self.iface.messageBar().pushWarning(
+                "EZiUDP", f"API EZiUDP niedostępne ({error}). Pokazuję wyniki z bazy offline.")
+            self._show_results(self._load_from_db(*offline_args), url, "offline")
 
-        
-        if jedn == "powiaty":
-            if len(teryt) == 3:
-                teryt = f"0{teryt}"
-            teryt = teryt[:4]
-        elif jedn == "wojewodztwa":
-            teryt = teryt[:2]
-        elif jedn == "gminy":
-            teryt = teryt[:6]
-        elif jedn == "jednostki centralne":
-            jedn = "centralne"
-            teryt = "PL"
+        tasks.run_task("EZiUDP: wyszukiwanie zbiorów", work, done)
 
-        # Logika backup
-        use_backup = self.dockwidget.checkForceOffline.isChecked()
-        html = None
+    def _set_search_busy(self, busy):
+        self._search_running = busy
+        if self.dockwidget is not None:
+            self.dockwidget.searchButton.setEnabled(not busy)
+            self.dockwidget.searchButton.setToolTip("Wyszukiwanie…" if busy else "Wyszukaj wpisany teryt lub nazwę")
 
-        url = f"https://integracja.gugik.gov.pl/eziudp/index.php?teryt={teryt}&rodzaj={jedn}&nazwa={organ_text}&zbior={fraz_text}&temat=&usluga=&adres={adres_text}"
-        
-        if not use_backup:
-            try:
-                html = requests.get(url, timeout=10).text
-            except Exception as e:
-                QtWidgets.QMessageBox.critical(None, "Błąd", f"Brak połączenia. Szukam w bazie offline...:\n{e}\n")
-                use_backup = True
-            #return
-        
-        self.dockwidget.resultsTable.setRowCount(0)
+    @staticmethod
+    def _zbiory_from_api(json_data, rodzaj):
+        """Zgodność wsteczna - logika w core.eziudp_api."""
+        return eziudp_api.zbiory_from_response(json_data, rodzaj)
 
-        if not use_backup:
+    def _load_from_db(self, teryt, organ_text, fraz_text, rodzaj, adres_text):
+        try:
+            return offline_db.search(self.db_path, teryt, organ_text, fraz_text, rodzaj, adres_text)
+        except Exception as e:
+            self.log(f"Błąd odczytu DB: {e}", Qgis.MessageLevel.Critical)
+            return []
 
-            rows = re.findall(r"<tr.*?>(.*?)</tr>", html, re.S | re.I)
-            if not rows:
-                QtWidgets.QMessageBox.warning(None, "Brak danych", "Nie znaleziono żadnych zbiorów dla tego TERYT.")
+    def _show_results(self, zbiory, url, source):
+        """Pokazuje wyniki w widoku kart (lista + szczegóły)."""
+        if self.dockwidget.checkSkipEmptyUrl.isChecked():
+            zbiory = [z for z in zbiory if z.has_map_services()]
+        self.dockwidget.resultsView.set_results(zbiory, url, source)
+        if not zbiory:
+            hint = " (czy wykonałeś aktualizację backupu?)" if source == "offline" else ""
+            self.iface.messageBar().pushInfo("EZiUDP", f"Nie znaleziono zbiorów spełniających kryteria{hint}.")
+        elif source != "wbudowane":
+            self.iface.messageBar().pushMessage(
+                "EZiUDP", f"Znaleziono zbiorów: {len(zbiory)} ({source})", duration=3)
+
+    def _save_dock_area(self, area):
+        for name, value in DOCK_AREAS.items():
+            if area == value:
+                QSettings().setValue("Power_EZiUDP/dock_area", name)
                 return
 
-            self.dockwidget.resultsTable.setRowCount(0)
+    def add_layers(self, ref):
+        """Akcja kontrolera dla widoku wyników."""
+        add_layers_from_service(ref, self.iface, self.dockwidget)
 
-            for row_html in rows[1:]:
-                cols = re.findall(r"<td.*?>(.*?)</td>", row_html, re.S | re.I)
-                if len(cols) < 2:
-                    continue
-                nazwa = re.sub(r"<.*?>", "", cols[0]).strip()
-                organ = re.sub(r"<.*?>", "", cols[1]).strip()
-                rodzaj = re.sub(r"<.*?>", "", cols[2]).strip()
-                teryt = re.sub(r"<.*?>", "", cols[3]).strip()
-                wms_match = re.search(r'(https?://[^\s"\'<>]+?service=WMS[^\s"\'<>]*)', row_html, re.I)
-                wfs_match = re.search(r'(https?://[^\s"\'<>]+?service=WFS[^\s"\'<>]*)', row_html, re.I)
-                inspect_match = re.search(r'(index.php[^\s"\'<>]+?edycja[^\s"\'<>]*)', row_html, re.I)
-                wms_url = wms_match.group(1) if wms_match else ""
-                wfs_url = wfs_match.group(1) if wfs_match else ""
-                inspect = inspect_match.group(1) if inspect_match else ""
+    def _keep_dialog(self, dlg):
+        """Okna niemodalne - trzymamy referencję do zamknięcia."""
+        self._dialogs = [d for d in getattr(self, "_dialogs", []) if d.isVisible()] + [dlg]
+        dlg.show()
+        dlg.raise_()
 
-                #   row = self.dockwidget.resultsTable.rowCount()
-                self.add_row_to_table(nazwa, organ, rodzaj, teryt, wms_url, wfs_url, inspect, url)
-        else:
-            db_results = self.search_in_db(teryt, organ_text, fraz_text, jedn)
-            if not db_results:
-                QtWidgets.QMessageBox.warning(None, "Brak danych", "Brak wyników w bazie offline (czy wykonałeś aktualizację?).")
+    def open_atom(self, ref):
+        self._keep_dialog(service_browsers.AtomBrowserDialog(self.iface, ref, self.iface.mainWindow()))
+
+    def open_sos(self, ref):
+        self._keep_dialog(service_browsers.SosDialog(self.iface, ref, self.iface.mainWindow()))
+
+    def fetch_csw_metadata(self, ref, record_id, callback):
+        """Metadane zbioru z CSW (w tle, z pamięcią podręczną) -> callback(html)."""
+        cache = self.__dict__.setdefault("_csw_cache", {})
+        key = (ref.url, record_id)
+        browser = ows.csw_browser_url(ref.url, record_id)
+        if key in cache:
+            callback(cache[key])
+            return
+
+        def work(_task):
+            return service_browsers.fetch_csw_records(ref.url, record_id)
+
+        def done(error, result):
+            if error is not None:
+                self.log(f"CSW {ref.url}: {error}", Qgis.MessageLevel.Warning)
+                text = (f"Nie udało się pobrać metadanych z CSW: {html_escape(str(error))}<br>"
+                        f"<a href='{html_escape(browser, quote=True)}'>Otwórz w wyszukiwarce CSW GUGiK</a>")
+                callback(text)
                 return
-            
-            for row_data in db_results:
-                # row_data zawiera tuple zgodną z kolejnością w SELECT
-                self.add_row_to_table(*row_data, url)
+            exact, rest = result
+            text = service_browsers.records_html(exact, rest, ref.url, record_id, browser)
+            if exact:
+                cache[key] = text
+            callback(text)
 
-            """
-            btn_wms = QtWidgets.QPushButton("")
-            btn_wfs = QtWidgets.QPushButton("")
-            btn_preview = QtWidgets.QPushButton("")
-            btn_inspect = QtWidgets.QPushButton("📃")
-            btn_teryt = QtWidgets.QPushButton(teryt)
-            btn_teryt.setFlat(True)
-            btn_teryt.clicked.connect(lambda _, t=teryt: self.zoom_to(t))
+        tasks.run_task(f"EZiUDP: metadane CSW {record_id}", work, done)
 
-
-
-            url_count = 0
-            if wms_url:
-                btn_wms = create_action_button(wms_url, self.iface)
-                btn_wms.setIcon(QIcon(":/images/themes/default/mActionAddRasterLayer.svg"))
-                # btn_wms.clicked.connect(lambda _, u=wms_url: add_layers_from_service(u, self.iface))
-                btn_preview.clicked.connect(lambda _, t=teryt, u=wms_url: self.open_geoportal_preview(t, u))
-                btn_preview.setText('🌐')
-                url_count += 1
-            else:
-                btn_wms.setEnabled(False)
-                btn_preview.setEnabled(False)
-            if wfs_url:
-                btn_wfs = create_action_button(wfs_url, self.iface)
-                btn_wfs.setIcon(QIcon(":/images/themes/default/mActionAddOgrLayer.svg"))
-                # btn_wfs.clicked.connect(lambda _, u=wfs_url: add_layers_from_service(u, self.iface))
-                url_count += 1
-            else:
-                btn_wfs.setEnabled(False)
-            if inspect:
-                inspect_url = f"https://integracja.gugik.gov.pl/eziudp/{inspect}"
-                btn_inspect.clicked.connect(lambda _, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
-            else:
-                btn_inspect.setEnabled(False) 
-
-            if url_count == 0 and self.dockwidget.checkSkipEmptyUrl.isChecked():
-                continue
-
-            # dodawanie danych na końcu powinno mi pozwolić na omijanie zbiorów bez url
-            self.dockwidget.resultsTable.insertRow(row)
-            self.dockwidget.resultsTable.setItem(row, 0, QtWidgets.QTableWidgetItem(nazwa))
-            self.dockwidget.resultsTable.setItem(row, 1, QtWidgets.QTableWidgetItem(organ))
-            self.dockwidget.resultsTable.setItem(row, 2, QtWidgets.QTableWidgetItem(rodzaj))
-            # self.dockwidget.resultsTable.setItem(row, 3, QtWidgets.QTableWidgetItem(teryt))
-            self.dockwidget.resultsTable.setCellWidget(row, 3, btn_teryt)
-            self.dockwidget.resultsTable.setCellWidget(row, 4, btn_wms)
-            self.dockwidget.resultsTable.setCellWidget(row, 5, btn_wfs)
-            self.dockwidget.resultsTable.setCellWidget(row, 6, btn_preview)
-            self.dockwidget.resultsTable.setCellWidget(row, 7, btn_inspect)
-            """
-
-    def search_by_name_and_show_dialog(self, name_query):
-        """Szukaj w layer_teryt jednostek zaczynających się od name_query (case-insensitive).
-        Otwórz TerytSelectionDialog z wynikami (TERYT, NAZWA, RODZAJ).
-        """
+    def _units_by_name(self, name_query):
+        """Jednostki z warstwy zasięgów, których nazwa zaczyna się od frazy (bez wielkości liter)."""
         if not self.layer_teryt or not self.layer_teryt.isValid():
             QtWidgets.QMessageBox.warning(None, "Brak warstwy", "Nie wczytano warstwy jednostek.")
-            return None
-
-        # wybierz pole nazwy (tak jak w completer)
-        name_field = None
-        for candidate in ("NAZWA","JPT_NAZWA_","Nazwa","NAZWA_"):
-            if candidate in self.layer_teryt.fields().names():
-                name_field = candidate
-                break
+            return []
+        names = self.layer_teryt.fields().names()
+        name_field = next((c for c in ("NAZWA", "JPT_NAZWA_", "Nazwa", "NAZWA_") if c in names), None)
         if not name_field:
             QtWidgets.QMessageBox.information(None, "Brak pola nazwy", "Warstwa nie zawiera pola nazwy jednostki.")
-            return None
-
+            return []
         query = name_query.strip().lower()
-        matches = []
-        # filtr przestrzenny niepotrzebny — przeszukujemy wszystkie cechy
-        for feat in self.layer_teryt.getFeatures():
-            val = feat[name_field]
-            if val and str(val).lower().startswith(query):
-                matches.append(feat)
-
+        matches = [f for f in self.layer_teryt.getFeatures()
+                   if f[name_field] and str(f[name_field]).lower().startswith(query)]
         if not matches:
-            QtWidgets.QMessageBox.information(None, "Brak wyników", f"Nie znaleziono jednostek zaczynających się od '{name_query}'.")
+            QtWidgets.QMessageBox.information(
+                None, "Brak wyników", f"Nie znaleziono jednostek zaczynających się od '{name_query}'.")
+        return matches
+
+    def search_by_name_and_show_dialog(self, name_query):
+        """Wybór jednostki po nazwie (okno z podświetleniem przy kilku trafieniach). Zwraca TERYT lub None."""
+        matches = self._units_by_name(name_query)
+        if not matches:
             return None
+        use_uldk = units.geometry_source() != units.SOURCE_OFFLINE
+        feature, unit = matches[0], None
+        if len(matches) > 1:
+            dlg = TerytSelectionDialog(self.iface, self.layer_teryt, matches, use_uldk=use_uldk)
+            if not dlg.exec() or dlg.get_selected_feature() is None:
+                return None
+            feature, unit = dlg.get_selected_feature(), dlg.selected_uldk_unit()
+        sel = str(feature["TERYT"])
+        self.dockwidget.terytInput.setText(sel)
+        if unit is not None:
+            self._show_unit_geometry(unit.geometry)
+        elif use_uldk and uldk.level_from_teryt(sel):
+            self._highlight_by_id(sel, fallback_feature=feature)
+        else:
+            self._show_unit_geometry(units.offline_unit(self.layer_teryt, feature, self.layer_level).geometry)
+        return sel
 
-        # otwórz dialog do wyboru (z podświetleniem)
-        dlg = TerytSelectionDialog(self.iface, self.layer_teryt, matches)
-        if dlg.exec():
-            sel = dlg.get_selected_teryt()
-            if sel:
-                # ustaw w polu i zapisz do historii
-                self.dockwidget.terytInput.setText(sel)
-                # self.push_history(sel)
-                # możesz od razu wykonać search_eziudp() dla sel — lub zwrócić sel
-                return sel
-        return None
+    def _highlight_by_id(self, teryt, fallback_feature=None):
+        """Trwałe podświetlenie jednostki z ULDK (w tle); przy błędzie - geometria offline."""
+        level = uldk.level_from_teryt(teryt)
 
+        def work(_task):
+            return units.uldk_by_id(teryt, level)
+
+        def done(error, unit):
+            if self.unit_highlight is None:
+                return
+            if error is None:
+                self._show_unit_geometry(unit.geometry)
+            elif fallback_feature is not None:
+                self.log(f"ULDK ({teryt}): {error}", Qgis.MessageLevel.Warning)
+                self._show_unit_geometry(
+                    units.offline_unit(self.layer_teryt, fallback_feature, self.layer_level).geometry)
+
+        tasks.run_task(f"EZiUDP: ULDK – jednostka {teryt}", work, done)
 
     def open_geoportal_preview(self, teryt, wms_url):
-        """Otwiera podgląd WMS w Geoportalu z bbox jednostki."""
-        if not self.layer_teryt or not teryt:
-            QtWidgets.QMessageBox.warning(None, "Brak danych", "Brak warstwy TERYT lub numeru.")
-            return
-
-        # Skróć TERYT w zależności od typu jednostki
-        if len(teryt) >= 6:
-            filter_prefix = teryt[:6]
-        elif len(teryt) == 4:
-            filter_prefix = teryt[:4]
-        elif len(teryt) == 3:
-            filter_prefix = f"0{teryt}"
-        else:
-            filter_prefix = teryt[:2]
-
-
-        bbox = None
-        for f in self.layer_teryt.getFeatures():
-            val = str(f["TERYT"])
-            if val.startswith(filter_prefix):
-                geom = f.geometry()
-                rect = geom.boundingBox()
-                bbox = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
-                break
-
-        
-        if not bbox:
-            # QtWidgets.QMessageBox.information(None, "Brak danych", f"Nie znaleziono zasięgu dla TERYT {teryt}")
-            url = f"https://mapy.geoportal.gov.pl/imap/Imgp_2.html?SRS=2180&resources=map:wms@{wms_url}"
-            QDesktopServices.openUrl(QUrl(url))
-            return
-
-        bbox_str = ",".join([f"{c:.2f}" for c in bbox])
-        url = f"https://mapy.geoportal.gov.pl/imap/Imgp_2.html?SRS=2180&resources=map:wms@{wms_url}&bbox={bbox_str}"
-
+        """Otwiera podgląd WMS w Geoportalu z bbox jednostki (EPSG:2180)."""
+        wms_url = ows.strip_service_params(wms_url)
+        url = f"https://mapy.geoportal.gov.pl/imap/Imgp_2.html?SRS=2180&resources=map:wms@{wms_url}"
+        rect = units.offline_extent(self.layer_teryt, teryt)
+        if rect is not None:
+            bbox = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
+            url += "&bbox=" + ",".join(f"{c:.2f}" for c in bbox)
         QDesktopServices.openUrl(QUrl(url))
 
     def zoom_to(self, teryt):
-
-        if not self.layer_teryt or not teryt:
-            QtWidgets.QMessageBox.warning(None, "Brak danych", "Brak warstwy TERYT lub numeru.")
+        """Przybliża do jednostki: dokładnie z ULDK (wg ustawień) lub z zasięgów offline."""
+        teryt = str(teryt or "").strip()
+        if not teryt:
+            return
+        level = uldk.level_from_teryt(teryt)
+        source = units.geometry_source()
+        if source == units.SOURCE_OFFLINE or level is None:
+            self._zoom_offline(teryt)
             return
 
-        # Skróć TERYT w zależności od typu jednostki
-        if len(teryt) >= 6:
-            filter_prefix = teryt[:6]
-        elif len(teryt) == 4:
-            filter_prefix = teryt[:4]
-        elif len(teryt) == 3:
-            filter_prefix = f"0{teryt}"
-        else:
-            filter_prefix = teryt[:2]
+        def work(_task):
+            return units.uldk_by_id(teryt, level)
 
+        def done(error, unit):
+            if self.dockwidget is None:
+                return
+            if error is None:
+                self._zoom_rect_2180(unit.geometry.boundingBox(), unit.name or unit.teryt)
+                self._flash(unit.geometry)
+            elif source == units.SOURCE_AUTO or isinstance(error, uldk.UldkError):
+                self.log(f"ULDK ({teryt}): {error}", Qgis.MessageLevel.Warning)
+                self._zoom_offline(teryt)
+            else:
+                self.iface.messageBar().pushWarning("EZiUDP", f"Nie udało się pobrać jednostki {teryt} z ULDK: {error}")
 
-        bbox = None
-        for f in self.layer_teryt.getFeatures():
-            val = str(f["TERYT"])
-            if val.startswith(filter_prefix):
-                geom = f.geometry()
-                rect = geom.boundingBox()
-                bbox = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
-                break
+        tasks.run_task(f"EZiUDP: ULDK – jednostka {teryt}", work, done)
 
+    def _zoom_offline(self, teryt):
+        rect = units.offline_extent(self.layer_teryt, teryt)
+        if rect is None:
+            self.iface.messageBar().pushMessage(
+                "EZiUDP", f"Nie znaleziono jednostki dla TERYT {teryt}", level=Qgis.MessageLevel.Warning)
+            return
+        self._zoom_rect_2180(rect, teryt)
+
+    def _flash(self, geom_2180):
+        """Krótkie mignięcie granicy jednostki - bez trwałego poligonu na mapie."""
         try:
-
-            self.canvas.setExtent(rect)
-            self.canvas.refresh()
-
-            self.iface.messageBar().pushMessage("Przybliżono do: ",
-                                                 f"{filter_prefix}",
-                                                   level=Qgis.Success, duration=5)
+            self.canvas.flashGeometries([geom_2180], units.CRS_2180)
         except Exception as e:
-            self.iface.messageBar().pushMessage("Error: ",
-                                                 f"{e}",
-                                                   level=Qgis.Critical, duration=5)
+            self.log(f"flashGeometries: {e}")
+
+    def _zoom_rect_2180(self, rect_2180, label):
+        rect = units.rect_to(rect_2180, units.CRS_2180, units.canvas_crs(self.canvas))
+        rect.scale(1.05)
+        self.canvas.setExtent(rect)
+        self.canvas.refresh()
+        self.iface.messageBar().pushMessage("Przybliżono do: ", str(label), level=Qgis.MessageLevel.Success, duration=5)
 
     def validate_with_coordinates(self, url, dane):
         """Uruchamia narzędzie wskazywania punktu, a następnie waliduje usługę WMS w tym punkcie."""
-        
+
         def on_point(point):
             # Transformacja do EPSG:2180
             canvas_crs = self.iface.mapCanvas().mapSettings().destinationCrs()
             target_crs = QgsCoordinateReferenceSystem("EPSG:2180")
             xform = QgsCoordinateTransform(canvas_crs, target_crs, QgsProject.instance())
             pt_2180 = xform.transform(point)
-            
-            clean_url = url.split("?")[0]
-            # https://walidator.gugik.gov.pl/service?url=...&dane=...&typ=WMS&CRS=EPSG:2180&X=...&Y=...
-            # Zapewnienie, że dane są uppercase (np. GESUT, BDSOG)
+
             dane_str = dane.upper()
-            
-            val_url = (f"https://walidator.gugik.gov.pl/service?"
-                       f"url={clean_url}&dane={dane_str}&typ=WMS&CRS=EPSG:2180"
-                       f"&X={pt_2180.y():.2f}&Y={pt_2180.x():.2f}")
-            
-            QgsMessageLog.logMessage(f"Walidacja usługi (współrzędne): {val_url}", "Power_EZiUDP", Qgis.Info)
-            webbrowser.open_new(val_url)
-            self.iface.messageBar().pushMessage("EZiUDP", f"Otwarto walidator dla {dane_str} w przeglądarce.", duration=4)
+            # Walidator stosuje konwencję geodezyjną: X = północ, Y = wschód
+            params = {"url": ows.strip_service_params(url), "dane": dane_str, "typ": "WMS",
+                      "CRS": "EPSG:2180", "X": f"{pt_2180.y():.2f}", "Y": f"{pt_2180.x():.2f}"}
+            val_url = f"{VALIDATOR_URL}?{urlencode(params)}"
+
+            QgsMessageLog.logMessage(f"Walidacja usługi (współrzędne): {val_url}", "Power_EZiUDP", Qgis.MessageLevel.Info)
+            QDesktopServices.openUrl(QUrl(val_url))
+            self.iface.messageBar().pushMessage(
+                "EZiUDP", f"Otwarto walidator dla {dane_str} w przeglądarce.", duration=4)
 
         self.iface.messageBar().pushMessage("EZiUDP", f"Wskaż obiekt ({dane}) na mapie do walidacji...", duration=5)
         self.point_tool = PointTool(self.iface, on_point)
         self.iface.mapCanvas().setMapTool(self.point_tool)
 
-    def create_action_button(self, url, teryt="X", baza="X"):
-        btn = QToolButton()
-        btn.setText("Dodaj")
-        btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+    def _fill_service_menu(self, menu, ref, teryt, baza, record_id=""):
+        """Wypełnia menu akcjami dla jednej usługi. Zwraca akcję domyślną."""
+        default = None
+        if ref.kind in ows.ADDABLE_KINDS:
+            add = menu.addAction(f"Dodaj warstwy {ref.kind}")
+            add.triggered.connect(lambda _=False, r=ref: add_layers_from_service(r, self.iface, self.dockwidget))
+            default = add
+        if ref.kind == "ATOM":
+            default = menu.addAction("Przeglądaj kanał ATOM (zbiory i pliki)…")
+            default.triggered.connect(lambda _=False, r=ref: self.open_atom(r))
+        elif ref.kind == "SOS":
+            default = menu.addAction("Przeglądaj usługę SOS (oferty, stacje)…")
+            default.triggered.connect(lambda _=False, r=ref: self.open_sos(r))
+        if ref.kind == "WMS":
+            prev = menu.addAction("Podgląd w Geoportalu")
+            prev.triggered.connect(lambda _=False, t=teryt, u=ref.url: self.open_geoportal_preview(t, u))
+        if not menu.isEmpty():
+            menu.addSeparator()
+        open_default = self._add_open_copy_actions(menu, ref, record_id)
+        if default is None:
+            default = open_default
 
-        # Menu rozwijane
-        menu = QMenu()
+        if baza in VALIDATOR_DATASETS and ref.kind in ("WMS", "WFS"):
+            menu.addSeparator()
+            val = menu.addAction("Waliduj usługę")
+            val.triggered.connect(
+                lambda _=False, u=ref.url, k=ref.kind.lower(): validate_service(u, teryt, baza, k, self.iface))
+            if baza in VALIDATOR_COORD_DATASETS and ref.kind == "WMS":
+                val_xy = menu.addAction("Waliduj usługę (wskazanie obiektu)")
+                val_xy.triggered.connect(lambda _=False, u=ref.url: self.validate_with_coordinates(u, baza))
+        return default
 
-        # Akcje standardowe
-        add_action = QAction("Dodaj warstwy", btn)
-        copy_action = QAction("Kopiuj adres URL", btn)
-        copy_gc = QAction("Kopiuj adres Get Capabilities", btn)
-        open_gc = QAction("Otwórz adres Get Capabilities w przeglądarce", btn)
+    def _add_open_copy_actions(self, menu, ref, record_id=""):
+        """Akcje kopiuj/otwórz wspólne dla wszystkich typów usług. Zwraca akcję 'otwórz'."""
+        first = None
+        if ref.kind == "CSW":
+            if record_id:
+                rec = menu.addAction(f"Wyszukiwarka CSW GUGiK – metadane zbioru {record_id}")
+                rec.triggered.connect(lambda _=False, u=ows.csw_browser_url(ref.url, record_id):
+                                      QDesktopServices.openUrl(QUrl(u)))
+                first = rec
+            browse = menu.addAction("Wyszukiwarka CSW GUGiK – przeglądaj rekordy usługi")
+            browse.triggered.connect(lambda _=False, u=ows.csw_browser_url(ref.url):
+                                     QDesktopServices.openUrl(QUrl(u)))
+            first = first or browse
+            menu.addSeparator()
+        if ref.kind == "ATOM":
+            open_act = menu.addAction("Otwórz kanał ATOM w przeglądarce")
+            open_act.triggered.connect(lambda _=False, u=ref.url: QDesktopServices.openUrl(QUrl(u)))
+            copy_act = menu.addAction("Kopiuj adres kanału ATOM")
+            copy_act.triggered.connect(lambda _=False, u=ref.url: copy_to_clipboard(u))
+            return open_act
+        gc_url = ows.capabilities_url(ref)
+        copy_gc = menu.addAction("Kopiuj adres GetCapabilities")
+        copy_gc.triggered.connect(lambda _=False, u=gc_url: copy_to_clipboard(u))
+        open_gc = menu.addAction("Otwórz GetCapabilities w przeglądarce")
+        open_gc.triggered.connect(lambda _=False, u=gc_url: QDesktopServices.openUrl(QUrl(u)))
+        copy_url = menu.addAction("Kopiuj adres URL usługi")
+        copy_url.triggered.connect(lambda _=False, u=ref.url: copy_to_clipboard(u))
+        return first or open_gc
 
-        # Podpięcie akcji
-        btn.clicked.connect(lambda: add_layers_from_service(url, self.iface))
-        add_action.triggered.connect(lambda: add_layers_from_service(url, self.iface))
-        copy_gc.triggered.connect(lambda: copy_to_clipboard(url))
-        open_gc.triggered.connect(lambda _, i=url: QDesktopServices.openUrl(QUrl(i)))
-        copy_action.triggered.connect(lambda: copy_to_clipboard(url.split("?")[0] if "?" in url else url))
-
-        # Dodanie do menu
-        menu.addAction(add_action)
-        menu.addSeparator()
-        menu.addAction(copy_gc)
-        menu.addAction(open_gc)
-        menu.addAction(copy_action)
-        menu.addSeparator()
-
-        if teryt != "X" and baza != "X":
-            # 1. Walidacja ogólna (EGiB i inne - przekierowanie do walidatora bez współrzędnych lub z terytem)
-            add_walidator = QAction("Waliduj usługę", btn)
-            add_walidator.triggered.connect(lambda: validate_service(url, teryt, baza, self.iface))
-            menu.addAction(add_walidator)
-
-            # 2. Walidacja ze współrzędnymi (RCN, BDOT500, GESUT, BDSOG)
-            # Próba wyciągnięcia kodu bazy z nawiasu np. "Geodezyjna Ewidencja ... (GESUT)" -> GESUT
-            try:
-                wzorzec = r'\((.*?)\)'
-                matches = re.findall(wzorzec, baza)
-                if matches:
-                    dane_code = matches[0].upper()
-                    supported_coords = ["RCN", "BDOT500", "GESUT", "BDSOG"]
-                    
-                    if dane_code in supported_coords and "service=wfs" not in url.lower():
-                        add_walidator_coords = QAction("Waliduj usługę (wskazanie obiektu)", btn)
-                        add_walidator_coords.triggered.connect(lambda: self.validate_with_coordinates(url, dane_code))
-                        menu.addAction(add_walidator_coords)
-            except Exception as e:
-                print(f"Błąd parsowania bazy dla walidatora: {e}")
-
-        btn.setMenu(menu)
-        return btn
-    
-    def create_detail_button(self, inspect_url, organ, url):
+    def create_detail_button(self, inspect_url, organ, url, csw_refs=(), idiip=""):
         btn = QToolButton()
         btn.setText("📃")
-        btn.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        btn.setPopupMode(ToolButtonPopupMode.MenuButtonPopup)
+        menu = QMenu(btn)
 
-        # Menu rozwijane
-        menu = QMenu()
-
-        # Akcje standardowe
-        
-
-        # Podpięcie akcji
-        btn.clicked.connect(lambda _, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
-
-        inspect_action = QAction("Pokaż szczegóły", btn)
-        inspect_action.triggered.connect(lambda _, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
-        menu.addAction(inspect_action)
-        
+        btn.clicked.connect(lambda _=False, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
+        inspect_action = menu.addAction("Pokaż szczegóły")
+        inspect_action.triggered.connect(lambda _=False, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
         menu.addSeparator()
 
-        query_action = QAction("Googluj organ", btn)
-        query_action.triggered.connect(lambda _, i=f"https://www.google.com/search?q={organ}": QDesktopServices.openUrl(QUrl(i)))
-        menu.addAction(query_action)
+        organ_q = quote_plus(organ or "")
+        google = menu.addAction("Googluj organ")
+        google.triggered.connect(
+            lambda _=False, i=f"https://www.google.com/search?q={organ_q}": QDesktopServices.openUrl(QUrl(i)))
+        organ_action = menu.addAction("Pokaż zbiory organu na stronie EZiUDP")
+        organ_action.triggered.connect(
+            lambda _=False, i=f"https://integracja.gugik.gov.pl/eziudp/index.php?nazwa={organ_q}":
+            QDesktopServices.openUrl(QUrl(i)))
+        if url and url != "offline":
+            url_action = menu.addAction("Pokaż wyszukiwanie w API EZiUDP")
+            url_action.triggered.connect(lambda _=False, i=url: QDesktopServices.openUrl(QUrl(i)))
 
-        organ_action = QAction("Pokaż zbiory organu na stronie EZiUDP", btn)
-        organ_action.triggered.connect(lambda _, i=f"https://integracja.gugik.gov.pl/eziudp/index.php?&nazwa={organ}": QDesktopServices.openUrl(QUrl(i)))
-        menu.addAction(organ_action)
-
-        url_action = QAction("Pokaż wyszukiwanie na stronie EZiUDP", btn)
-        url_action.triggered.connect(lambda _, i=url: QDesktopServices.openUrl(QUrl(i)))
-        menu.addAction(url_action)
+        if csw_refs:
+            menu.addSeparator()
+            csw_menu = menu.addMenu(f"Usługi wyszukiwania ({len(csw_refs)})")
+            for ref in csw_refs:
+                sub = csw_menu.addMenu(f"{ref.kind}: {ows.short_url(ref.url)}")
+                self._add_open_copy_actions(sub, ref, idiip if idiip.startswith("PL.") else "")
 
         btn.setMenu(menu)
         return btn
 
-    
     def on_unit_type_changed(self, idx):
         self.load_teryt_layer()
         self.build_completer_for_layer()
-
-    def add_row_to_table(self, nazwa, organ, rodzaj, teryt, wms_url, wfs_url, inspect, url):
-        """Pomocnicza metoda dodająca wiersz do tabeli wyników."""
-        row = self.dockwidget.resultsTable.rowCount()
-        
-        btn_wms = QtWidgets.QPushButton("")
-        btn_wfs = QtWidgets.QPushButton("")
-        btn_preview = QtWidgets.QPushButton("")
-        btn_inspect = QtWidgets.QPushButton("📃")
-        btn_teryt = QtWidgets.QPushButton(teryt)
-        btn_teryt.setFlat(True)
-        btn_teryt.clicked.connect(lambda _, t=teryt: self.zoom_to(t))
-
-        url_count = 0
-        if wms_url:
-            if len(teryt) == 4:
-                btn_wms = self.create_action_button(wms_url, teryt, rodzaj)
-            else:       
-                btn_wms = self.create_action_button(wms_url)
-            btn_wms.setIcon(QIcon(":/images/themes/default/mActionAddRasterLayer.svg"))
-            btn_preview.clicked.connect(lambda _, t=teryt, u=wms_url: self.open_geoportal_preview(t, u))
-            btn_preview.setText('🌐')
-            url_count += 1
-        else:
-            btn_wms.setEnabled(False)
-            btn_preview.setEnabled(False)
-            
-        if wfs_url:
-            if len(teryt) == 4:
-                btn_wfs = self.create_action_button(wfs_url, teryt, rodzaj)
-            else:
-                btn_wfs = self.create_action_button(wfs_url)
-            btn_wfs.setIcon(QIcon(":/images/themes/default/mActionAddOgrLayer.svg"))
-            url_count += 1
-        else:
-            btn_wfs.setEnabled(False)
-            
-        if inspect:
-            if not inspect.startswith("http"):
-                inspect_url = f"https://integracja.gugik.gov.pl/eziudp/{inspect}"
-
-            else:
-                inspect_url = inspect
-
-            btn_inspect = self.create_detail_button(inspect_url, organ, url)
-            # btn_inspect.clicked.connect(lambda _, i=inspect_url: QDesktopServices.openUrl(QUrl(i)))
-        else:
-            btn_inspect.setEnabled(False) 
-
-        if url_count == 0 and self.dockwidget.checkSkipEmptyUrl.isChecked():
-            return
-
-        self.dockwidget.resultsTable.insertRow(row)
-        self.dockwidget.resultsTable.setItem(row, 0, QtWidgets.QTableWidgetItem(nazwa))
-        self.dockwidget.resultsTable.setItem(row, 1, QtWidgets.QTableWidgetItem(organ))
-        self.dockwidget.resultsTable.setItem(row, 2, QtWidgets.QTableWidgetItem(rodzaj))
-        self.dockwidget.resultsTable.setCellWidget(row, 3, btn_teryt)
-        self.dockwidget.resultsTable.setCellWidget(row, 4, btn_wms)
-        self.dockwidget.resultsTable.setCellWidget(row, 5, btn_wfs)
-        self.dockwidget.resultsTable.setCellWidget(row, 6, btn_preview)
-        self.dockwidget.resultsTable.setCellWidget(row, 7, btn_inspect)
 
     # ===============================
     # URUCHOMIENIE PLUGINU
     # ===============================
     def run(self):
-        if not self.pluginIsActive:
-            self.pluginIsActive = True
-            if self.dockwidget is None:
-                self.dockwidget = Power_EZiUDPDockwidget()
-                self.dockwidget.searchButton.clicked.connect(self.search_eziudp)
-                self.dockwidget.pointButton.clicked.connect(self.activate_point_tool)
-                self.iface.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.dockwidget)
-                self.dockwidget.comboBox.currentIndexChanged.connect(self.on_unit_type_changed)
-                self.dockwidget.updateButton.clicked.connect(self.update_database)
-                self.build_completer_for_layer()
-
-            self.dockwidget.show()
-        else:
-            self.dockwidget.show()
-            self.dockwidget.raise_()
-
+        if self.dockwidget is None:
+            self.dockwidget = Power_EZiUDPDockwidget()
+            dw = self.dockwidget
+            dw.searchButton.clicked.connect(self.search_eziudp)
+            dw.pointButton.clicked.connect(self.activate_point_tool)
+            dw.comboBox.currentIndexChanged.connect(self.on_unit_type_changed)
+            dw.updateButton.clicked.connect(self.update_database)
+            dw.integracjaButton.clicked.connect(self.get_integracja)
+            dw.btnClear.clicked.connect(self._clear_unit_highlight)
+            for line_edit in (dw.terytInput, dw.jednInput, dw.frazInput, dw.adresInput):
+                line_edit.returnPressed.connect(self.search_eziudp)
+            dw.resultsView.set_controller(self)
+            # domyślnie pionowo po prawej; zapamiętujemy miejsce, w które użytkownik przeniesie panel
+            area_name = QSettings().value("Power_EZiUDP/dock_area", "right", type=str)
+            self.iface.addDockWidget(DOCK_AREAS.get(area_name, DOCK_AREAS["right"]), dw)
+            dw.dockLocationChanged.connect(self._save_dock_area)
+            if area_name in ("right", "left"):
+                try:
+                    orientation = getattr(getattr(Qt, "Orientation", Qt), "Horizontal")
+                    self.iface.mainWindow().resizeDocks([dw], [520], orientation)
+                except (AttributeError, TypeError) as e:
+                    self.log(f"resizeDocks: {e}")
+            self.unit_highlight = units.UnitHighlight(self.canvas)
+            self.build_completer_for_layer()
+        self.pluginIsActive = True
+        self.dockwidget.show()
+        self.dockwidget.raise_()
 
     # ===============================
     # OBSŁUGA BAZY DANYCH SQLITE
     # ===============================
+
     def init_db(self):
-        """Tworzy tabelę w SQLite jeśli nie istnieje."""
+        """Przygotowuje bazę offline w profilu QGIS (przy pierwszym uruchomieniu - z kopii wtyczki)."""
         try:
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            # Tworzymy tabelę z constraintem UNIQUE, aby unikać duplikatów
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS eziudp_data (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    nazwa TEXT,
-                    organ TEXT,
-                    rodzaj TEXT,
-                    teryt TEXT,
-                    wms_url TEXT,
-                    wfs_url TEXT,
-                    inspect_url TEXT,
-                    UNIQUE(nazwa, teryt, wms_url, wfs_url)
-                )
-            """)
-            conn.commit()
-            conn.close()
-        except Exception as e:
-            self.log(f"Błąd inicjalizacji DB: {e}", Qgis.Critical)
+            if offline_db.ensure_db(self.db_path, self.bundled_backup):
+                self.log(f"Baza offline utworzona z kopii wtyczki: {self.db_path}")
+        except (OSError, ValueError, offline_db.sqlite3.Error) as e:
+            self.log(f"Błąd przygotowania bazy offline: {e}", Qgis.MessageLevel.Critical)
 
     def update_database(self):
-        """Pobiera wszystkie dane z ?showall i zapisuje do bazy."""
-        url = "https://integracja.gugik.gov.pl/eziudp/index.php?showall"
-        
-        # Zmieniamy kursor na "oczekiwanie", bo pobieranie dużej strony może trwać
-        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
-        try:
-            self.iface.messageBar().pushMessage("EZiUDP", "Pobieranie danych do backupu...", level=Qgis.Info)
-            response = requests.get(url, timeout=30) # Dłuższy timeout dla dużej listy
-            html = response.text
-        except Exception as e:
-            QApplication.restoreOverrideCursor()
-            QtWidgets.QMessageBox.critical(None, "Błąd", f"Nie udało się pobrać danych do backupu:\n{e}")
+        """Pobiera całą ewidencję z API (partiami, w tle) i zastępuje bazę offline."""
+        if self._update_running:
+            self.iface.messageBar().pushInfo("EZiUDP", "Aktualizacja backupu już trwa.")
             return
+        self._update_running = True
+        self.dockwidget.updateButton.setEnabled(False)
+        self.iface.messageBar().pushMessage(
+            "EZiUDP", "Aktualizacja backupu w tle – postęp widać na pasku zadań QGIS.", duration=5)
+        db_path = self.db_path
 
-        rows = re.findall(r"<tr.*?>(.*?)</tr>", html, re.S | re.I)
-        if not rows:
-            QApplication.restoreOverrideCursor()
-            return
+        def work(task):
+            zbiory = eziudp_api.download_all(
+                lambda url: net.http_get(url, timeout=180).json(),
+                progress=task.setProgress, cancelled=task.isCanceled)
+            return offline_db.write_backup(db_path, zbiory)
 
-        try:
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            
-            # Opcjonalnie: Wyczyść stare dane, aby baza nie rosła w nieskończoność
-            cursor.execute("DELETE FROM eziudp_data")
-            
-            count = 0
-            for row_html in rows[1:]: # pomijamy nagłówek tabeli
-                cols = re.findall(r"<td.*?>(.*?)</td>", row_html, re.S | re.I)
-                if len(cols) < 2:
-                    continue
-                
-                # Parsowanie HTML (to samo co przy zwykłym szukaniu)
-                nazwa = re.sub(r"<.*?>", "", cols[0]).strip()
-                organ = re.sub(r"<.*?>", "", cols[1]).strip()
-                rodzaj = re.sub(r"<.*?>", "", cols[2]).strip()
-                teryt = re.sub(r"<.*?>", "", cols[3]).strip()
-                
-                wms_match = re.search(r'(https?://[^\s"\'<>]+?service=WMS[^\s"\'<>]*)', row_html, re.I)
-                wfs_match = re.search(r'(https?://[^\s"\'<>]+?service=WFS[^\s"\'<>]*)', row_html, re.I)
-                inspect_match = re.search(r'(index.php[^\s"\'<>]+?edycja[^\s"\'<>]*)', row_html, re.I)
-                
-                wms_url = wms_match.group(1) if wms_match else ""
-                wfs_url = wfs_match.group(1) if wfs_match else ""
-                inspect = inspect_match.group(1) if inspect_match else ""
+        def done(error, count):
+            self._update_running = False
+            if self.dockwidget is not None:
+                self.dockwidget.updateButton.setEnabled(True)
+            if error is not None:
+                QtWidgets.QMessageBox.critical(
+                    None, "Błąd", f"Nie udało się zaktualizować backupu (poprzednia baza bez zmian):\n{error}")
+            else:
+                self.iface.messageBar().pushSuccess("EZiUDP", f"Zaktualizowano bazę offline. Rekordów: {count}")
 
-                cursor.execute("""
-                    INSERT OR IGNORE INTO eziudp_data (nazwa, organ, rodzaj, teryt, wms_url, wfs_url, inspect_url)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
-                """, (nazwa, organ, rodzaj, teryt, wms_url, wfs_url, inspect))
-                count += 1
-            
-            conn.commit()
-            conn.close()
-            self.iface.messageBar().pushMessage("EZiUDP", f"Zaktualizowano bazę offline. Rekordów: {count}", level=Qgis.Success)
-        
-        except Exception as e:
-            QtWidgets.QMessageBox.critical(None, "Błąd Bazy", f"Błąd zapisu do SQLite:\n{e}")
-        finally:
-            QApplication.restoreOverrideCursor()
+        tasks.run_task("EZiUDP: aktualizacja bazy offline", work, done)
 
-    def search_in_db(self, teryt, organ_pattern, fraz_pattern, jedn):
-        """Wyszukuje w lokalnej bazie SQLite."""
-        try:
-            conn = sqlite3.connect(self.db_path)
-            cursor = conn.cursor()
-            
-            query = "SELECT nazwa, organ, rodzaj, teryt, wms_url, wfs_url, inspect_url FROM eziudp_data WHERE 1=1"
-            params = []
+    def get_integracja(self):
 
-            if jedn == "powiaty":
-                if len(teryt) == 3:
-                    teryt = f"0{teryt}"
-                teryt = teryt[:4]
-            elif jedn == "wojewodztwa":
-                teryt = teryt[:2]
-            elif jedn == "gminy":
-                teryt = teryt[:6]
-            elif jedn == "jednostki centralne":
-                jedn = "centralne"
-                teryt = "PL"
-            
-            # Budowanie zapytania SQL dynamicznie
-            if teryt:
-                if jedn == "powiaty":
-                   query += " AND teryt LIKE ? AND LENGTH(teryt) == 4" 
-                   params.append(f"{teryt}%")
-                elif jedn == "gminy":
-                    query += " AND teryt LIKE ? AND LENGTH(teryt) > 4"
-                    params.append(f"{teryt}%")
-                elif jedn == "wojewodztwa":
-                    query += " AND teryt LIKE ? AND LENGTH(teryt) == 2"
-                    params.append(f"{teryt}%")
-                else:
-                    query += " AND teryt LIKE ?"
-                    params.append(f"{teryt}%")
-            
-            if organ_pattern:
-                query += " AND organ LIKE ?"
-                params.append(f"%{organ_pattern}%")
-                
-            if fraz_pattern:
-                query += " AND nazwa LIKE ?"
-                params.append(f"%{fraz_pattern}%")
-                
-            cursor.execute(query, params)
-            results = cursor.fetchall()
-            conn.close()
-            return results
-        except Exception as e:
-            self.log(f"Błąd odczytu DB: {e}", Qgis.Critical)
-            return []
+        krajowa_integracja = [
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Integracja Numeracji Adresowej (KINA)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaNumeracjiAdresowej"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaNumeracjiAdresowej",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Rejestr Cen Nieruchomości (RCN)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/service/rcn"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/service/rcn",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Lokalizacja Transakcji (KICN)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaCenNieruchomosci"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaCenNieruchomosci",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Integracja Ewidencji Gruntów (KIEG)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaEwidencjiGruntow"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaEwidencjiGruntow",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Integracja Użytków Gruntowych (KIUG)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaUzytkowGruntowych"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaUzytkowGruntowych",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Zbiorcza Usługa WFS EGIB",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": [""],
+                "wfs_urls": ["https://mapy.geoportal.gov.pl/wss/service/PZGIK/EGIB/WFS/UslugaZbiorcza"],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/service/PZGIK/EGIB/WFS/UslugaZbiorcza",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Intgracja Uzbrojenia Terenu",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaUzbrojeniaTerenu"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaUzbrojeniaTerenu",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Intgracja Szczegółowych Osnów Geodezyjnych KISOG)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaSzczegolowychOsnowGeodezyjnych"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaSzczegolowychOsnowGeodezyjnych",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Intgracja Obiektów Topograficznych (KIBDOT)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaBazDanychObiektowTopograficznych"],
+                "wfs_urls": [""],
+                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaBazDanychObiektowTopograficznych",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Intgracja Miejscowych Planów Zagospodarowania Przestrzennego (KIMP)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaMiejscowychPlanowZagospodarowaniaPrzestrzennego"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaMiejscowychPlanowZagospodarowaniaPrzestrzennego",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Krajowa Intgracja Studium Kierunkow Zagospodarowania Przestrzennegoo (KISKZP)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaStudiumKierunkowZagospodarowaniaPrzestrzennego"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/KrajowaIntegracjaStudiumKierunkowZagospodarowaniaPrzestrzennego",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Usługa Przeglądania ewidencji zbiorów i usług danych przestrzennych (EZiUDP)",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/EZiUDP"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/EZiUDP",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Monitoring Powiatowych Usług WMS EGIB",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWMSEGiB"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWMSEGiB",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Monitoring Powiatowych Usług WFS EGIB",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWFSEGiB"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWFSEGiB",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Monitoring Powiatowych Usług WMS GESUT",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWMSGESUT"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/MonitoringUslugWMSGESUT",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Informacje o wyłożeniach modernizacji",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/service/PZGIK/TerminyWylozenModernizacji"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/service/PZGIK/TerminyWylozenModernizacji",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Modernizacje EGiB - planowane, realizowane",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/ObrebyModernizacja"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/ObrebyModernizacja",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Portale Mapowe",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/PortaleMapowe"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/PortaleMapowe",
+                "url": ""
+            },
+            {
+                "idiip": "-",
+                "nazwa": "Informacja ZUD",
+                "organ": "Główny Geodeta Kraju",
+                "rodzaj": "centralne",
+                "teryt": "PL",
+                "obszar": "PL",
+                "csw_urls": [""],
+                "wms_urls": ["https://mapy.geoportal.gov.pl/wss/ext/StanInformatyzacjiZUD"],
+                "wfs_urls": [""],
+                "inspect": "https://mapy.geoportal.gov.pl/wss/ext/StanInformatyzacjiZUD",
+                "url": ""
+            },
 
+        ]
+
+        zbiory = [
+            Zbior(idiip=ki["idiip"], nazwa=ki["nazwa"], organ=ki["organ"], teryt=ki["teryt"],
+                  obszar=ki["obszar"], rodzaj=ki["rodzaj"], inspect=ki["inspect"], zrodlo="wbudowane",
+                  uslugi={"przegladania": [u for u in ki["wms_urls"] if u],
+                          "pobierania": [u for u in ki["wfs_urls"] if u],
+                          "wyszukiwania": [u for u in ki["csw_urls"] if u]})
+            for ki in krajowa_integracja
+        ]
+        self._show_results(zbiory, "", "wbudowane")

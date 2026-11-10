@@ -15,8 +15,8 @@ QWidget#dockWidgetContents {
 QPushButton, QToolButton {
     background-color: @button_bg;
     border: 1px solid @border_color;
-    border-radius: 8px;
-    padding: 6px 12px;
+    border-radius: 6px;
+    padding: 4px 10px;
     color: @text_color;
     font-size: 12px;
 }
@@ -24,7 +24,7 @@ QPushButton, QToolButton {
 QPushButton:hover, QToolButton:hover {
     background-color: @button_hover_bg;
     border-radius: 8px;
-    border-color: #0078d4;
+    border-color: #0052a5;
 }
 
 QPushButton:pressed, QToolButton:pressed {
@@ -39,13 +39,20 @@ QToolButton::menu-button {
     border-bottom-right-radius: 6px;
 }
 
+/* Qt nie obsługuje "trójkątów z ramek" z CSS - rysował czarny prostokąt; używamy SVG */
 QToolButton::menu-arrow {
-    image: none;
-    border-left: 4px solid transparent;
-    border-right: 4px solid transparent;
-    border-top: 4px solid @text_color;
-    width: 0;
-    height: 0;
+    image: url(@arrow_icon);
+    width: 10px;
+    height: 10px;
+}
+
+QToolButton::menu-indicator {
+    image: url(@arrow_icon);
+    subcontrol-origin: padding;
+    subcontrol-position: right center;
+    width: 9px;
+    height: 9px;
+    right: 3px;
 }
 
 /* Primary buttons (blue) */
@@ -54,11 +61,11 @@ QToolButton::menu-arrow {
     color: @text_color;
     border: 1px solid @border_color;
     font-weight: 600;
-    border-radius: 12px;
+    border-radius: 8px;
 }
 
 #searchButton:hover, #pointButton:hover {
-    background-color: #0078d4;
+    background-color: #0052a5;
     border: 1px solid @border_color;
     color: white;
 }
@@ -66,11 +73,15 @@ QToolButton::menu-arrow {
 /* Inputs */
 QLineEdit, QComboBox, QAbstractSpinBox {
     border: 1px solid @border_color;
-    border-radius: 12px;
-    padding: 5px 8px;
+    border-radius: 8px;
+    padding: 4px 8px;
     background-color: @input_bg;
     color: @text_color;
-    selection-background-color: #0078d4;
+    selection-background-color: #0052a5;
+}
+
+QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover {
+    border: 1px solid #0052a5;
 }
 
 QComboBox::drop-down {
@@ -81,13 +92,9 @@ QComboBox::drop-down {
 }
 
 QComboBox::down-arrow {
-    image: none;
-    border-left: 5px solid transparent;
-    border-right: 5px solid transparent;
-    border-top: 5px solid @text_color;
-    width: 0;
-    height: 0;
-    margin-right: 2px;
+    image: url(@arrow_icon);
+    width: 10px;
+    height: 10px;
 }
 
 /* Windows and Dialogs */
@@ -106,6 +113,7 @@ QTableWidget {
     selection-background-color: @selection_bg;
     selection-color: @selection_text;
     outline: none;
+    selection-background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 rgba(1,72,161,0.5), stop:1 rgba(214,232,255,0.2)); /* Przeniesiony gradient z .row:hover */
 }
 
 QHeaderView::section {
@@ -132,8 +140,8 @@ QCheckBox::indicator {
 }
 
 QCheckBox::indicator:checked {
-    background-color: #0078d4;
-    border-color: #0078d4;
+    background-color: #0052a5;
+    border-color: #0052a5;
 }
 
 /* Scrollbars */
@@ -150,7 +158,7 @@ QScrollBar::handle:vertical {
 }
 
 QScrollBar::handle:vertical:hover {
-    background: #0078d4;
+    background: #0052a5;
 }
 
 QScrollBar::add-line:vertical,
@@ -164,10 +172,46 @@ QScrollBar::sub-page:vertical {
 }
 
 QLineEdit:focus, QComboBox:focus {
-    border: 1px solid #0078d4;
+    border: 1px solid #0052a5;
 }
 
 QPushButton:disabled {
     background-color: transparent;
     color: #888;
+}
+
+/* ---------------------------------------------------------------- wyniki */
+QListView {
+    background-color: @input_bg;
+    border: 1px solid @border_color;
+    border-radius: 8px;
+    outline: none;
+}
+
+#eziudpDetails, #eziudpDetails > QWidget, #eziudpDetails > QWidget > QWidget {
+    background: transparent;
+}
+
+#eziudpDetails QPushButton, #eziudpDetails QToolButton {
+    padding: 2px 8px;
+    border-radius: 6px;
+}
+
+#eziudpDetails QPushButton#linkButton {
+    border: 1px solid transparent;
+    background: transparent;
+    color: @link_color;
+    padding: 2px 6px;
+}
+
+#eziudpDetails QPushButton#linkButton:hover {
+    border: 1px solid @border_color;
+    background-color: @button_hover_bg;
+}
+
+QToolButton#sectionToggle, QToolButton#filtersToggle {
+    border: none;
+    background: transparent;
+    font-weight: bold;
+    padding: 2px 2px;
 }

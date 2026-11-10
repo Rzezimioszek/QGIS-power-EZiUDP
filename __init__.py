@@ -8,7 +8,7 @@
                              -------------------
         begin                : 2025-10-05
         copyright            : (C) 2025 by Łukasz Świątek
-        email                : lukasz.swiatek1996@gmaill.com
+        email                : lukasz.swiatek1996@gmail.com
         git sha              : $Format:%H$
  ***************************************************************************/
 

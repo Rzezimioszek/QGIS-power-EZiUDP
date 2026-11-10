@@ -36,6 +36,16 @@
       </column>
       <column>
        <property name="text">
+        <string>Nazwa</string>
+       </property>
+      </column>
+      <column>
+       <property name="text">
+        <string>Obszar</string>
+       </property>
+      </column>
+      <column>
+       <property name="text">
         <string>Organ</string>
        </property>
        <property name="toolTip">
@@ -211,6 +221,13 @@
             </property>
             <property name="text">
              <string>Aktualizuj backup</string>
+            </property>
+           </widget>
+          </item>
+          <item>
+           <widget class="QPushButton" name="integracjaButton">
+            <property name="text">
+             <string>Krajowa Integracja</string>
             </property>
            </widget>
           </item>
