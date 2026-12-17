@@ -11,9 +11,9 @@ author=Łukasz Świątek
 email=lukasz.swiatek1996@gmail.com
 
 about=Power EZiUDP gives direct access to the Polish register of spatial data sets and services (EZiUDP) kept by GUGiK. Find data sets by TERYT code, unit name, map click (exact boundaries from ULDK) or text filters, then add WMS, WMTS, WFS, WCS and OGC API - Features layers, browse INSPIRE ATOM feeds and download files, read CSW metadata and load SOS monitoring stations. For each service you can see what it supports (paging, filters, GetFeatureInfo, formats, limits, operations) and whether web maps can use it (CORS), and save it as a QGIS connection. Browse the national Geoportal service list (GUGiK) next to the National Integration services. Works online through the EZiUDP API and offline from a bundled copy of the register. [PL] Wtyczka zapewnia dostęp do EZiUDP prosto z poziomu QGIS: wyszukiwanie zbiorów po TERYT, nazwie jednostki lub wskazaniu na mapie (granice z ULDK), dodawanie warstw WMS/WMTS/WFS/WCS i OGC API Features, wykaz usług Geoportalu Krajowego, pobieranie z kanałów ATOM, metadane CSW i stacje SOS, opis możliwości usługi i dostępu z przeglądarki (CORS), zapis jako połączenie QGIS. Działa także offline. Źródło danych: GUGiK (EZiUDP, ULDK).
-tracker=https://gitlab.com/Rzezimioszek/power_eziudp/-/issues
-repository=https://gitlab.com/Rzezimioszek/power_eziudp
-homepage=https://gitlab.com/Rzezimioszek/power_eziudp
+tracker=https://github.com/Rzezimioszek/QGIS-power-EZiUDP/issues
+repository=https://github.com/Rzezimioszek/QGIS-power-EZiUDP
+homepage=https://github.com/Rzezimioszek/QGIS-power-EZiUDP
 
 hasProcessingProvider=no
 changelog= 
