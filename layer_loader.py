@@ -97,7 +97,24 @@ def _wfs_layer(ref, caps, cap_layer, title, restrict_extent=False, page_size=Non
     return layer
 
 
-_LAYER_FACTORIES = {"WMS": _wms_layer, "WMTS": _wmts_layer, "WCS": _wcs_layer, "WFS": _wfs_layer}
+def _oapif_layer(ref, caps, cap_layer, title, restrict_extent=False, page_size=None):
+    """OGC API - Features: adres strony głównej usługi + identyfikator kolekcji."""
+    base = ref.url.strip().rstrip("/")
+    if base.endswith("/collections"):
+        base = base[:-len("/collections")]
+    uri = _uri(base, typename=cap_layer.name)
+    if restrict_extent:
+        uri.setParam("restrictToRequestBBOX", "1")
+    if page_size:
+        uri.setParam("pageSize", str(int(page_size)))
+    project = QgsProject.instance().crs().authid()
+    if project and project in [ows.normalize_crs(c) for c in cap_layer.crs]:
+        uri.setParam("srsname", project)
+    return QgsVectorLayer(uri.uri(False), title, "OAPIF")
+
+
+_LAYER_FACTORIES = {"WMS": _wms_layer, "WMTS": _wmts_layer, "WCS": _wcs_layer, "WFS": _wfs_layer,
+                    "OAPIF": _oapif_layer}
 
 
 def make_layer(ref, caps, cap_layer, restrict_extent=False, page_size=None):

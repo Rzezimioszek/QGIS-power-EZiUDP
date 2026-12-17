@@ -26,6 +26,9 @@ class Power_EZiUDPDockwidget(QtWidgets.QDockWidget, FORM_CLASS):
         """Constructor."""
         super(Power_EZiUDPDockwidget, self).__init__(parent)
         self.setupUi(self)
+        # wykaz usług Geoportalu (GUGiK) - przycisk obok "Krajowa Integracja"
+        self.gugikButton = QtWidgets.QPushButton(self.integracjaButton.parentWidget())
+        self.gugikButton.setObjectName("gugikButton")
 
         # UI Refactoring: Create Tabs
         self.setup_tabs()
@@ -66,7 +69,22 @@ class Power_EZiUDPDockwidget(QtWidgets.QDockWidget, FORM_CLASS):
         # Move checkboxes from verticalLayout_4 to Tab 2
         # We move the widgets directly to the new layout
         self.layoutSettings.addWidget(self.checkSkipEmptyUrl)
-        self.layoutSettings.addWidget(self.checkForceOffline)
+
+        # Baza offline: wymuszenie trybu offline i aktualizacja backupu
+        backup_group = QtWidgets.QGroupBox("Baza offline (backup)")
+        backup_layout = QtWidgets.QVBoxLayout(backup_group)
+        backup_layout.addWidget(self.checkForceOffline)
+        update_row = QtWidgets.QHBoxLayout()
+        self.updateButton.setText("⟳ Aktualizuj backup")
+        update_row.addWidget(self.updateButton)
+        update_row.addStretch()
+        backup_layout.addLayout(update_row)
+        self.labelBackupInfo = QtWidgets.QLabel(
+            "Backup jest używany, gdy serwer EZiUDP nie odpowiada. Aktualizacja pobiera całą ewidencję (w tle).")
+        self.labelBackupInfo.setWordWrap(True)
+        self.labelBackupInfo.setStyleSheet("font-size: 8pt; color: gray;")
+        backup_layout.addWidget(self.labelBackupInfo)
+        self.layoutSettings.addWidget(backup_group)
         self.layoutSettings.addWidget(self.label_2)
         self.layoutSettings.addStretch()
 
@@ -76,6 +94,11 @@ class Power_EZiUDPDockwidget(QtWidgets.QDockWidget, FORM_CLASS):
 
         # Add tabWidget to the main grid layout
         self.gridLayout.addWidget(self.tabWidget, 0, 0, 1, 1)
+
+    def set_backup_info(self, text):
+        self.labelBackupInfo.setText(
+            "Backup jest używany, gdy serwer EZiUDP nie odpowiada. Aktualizacja pobiera całą ewidencję (w tle)."
+            + (f"<br>{text}" if text else ""))
 
     def clear_inputs(self):
         """Czyści pola wyszukiwania i wyniki."""
@@ -173,6 +196,7 @@ class Power_EZiUDPDockwidget(QtWidgets.QDockWidget, FORM_CLASS):
         self.add_shadow(self.pointButton)
         self.add_shadow(self.updateButton)
         self.add_shadow(self.integracjaButton)
+        self.add_shadow(self.gugikButton)
 
         self.add_shadow(self.terytInput)
         self.add_shadow(self.jednInput)

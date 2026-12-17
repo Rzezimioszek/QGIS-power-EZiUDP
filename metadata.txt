@@ -2,21 +2,40 @@
 
 [general]
 name=Power EZiUDP
-qgisMinimumVersion=3.40
+qgisMinimumVersion=3.30
 qgisMaximumVersion=4.99
 supportsQt6=True
 description=Search Polish spatial data services register (EZiUDP, GUGiK) and add WMS/WMTS/WFS/WCS layers, ATOM downloads, CSW metadata and SOS stations straight from QGIS. [PL] Wyszukiwanie i podłączanie usług z ewidencji zbiorów i usług danych przestrzennych (EZiUDP).
-version=2.4.1
+version=2.5.0
 author=Łukasz Świątek
 email=lukasz.swiatek1996@gmail.com
 
-about=Power EZiUDP gives direct access to the Polish register of spatial data sets and services (EZiUDP) kept by GUGiK. Find data sets by TERYT code, unit name, map click (exact boundaries from ULDK) or text filters, then add WMS, WMTS, WFS and WCS layers, browse INSPIRE ATOM feeds and download files, read CSW metadata and load SOS monitoring stations. Works online through the EZiUDP API and offline from a bundled copy of the register. [PL] Wtyczka zapewnia dostęp do EZiUDP prosto z poziomu QGIS: wyszukiwanie zbiorów po TERYT, nazwie jednostki lub wskazaniu na mapie (granice z ULDK), dodawanie warstw WMS/WMTS/WFS/WCS, pobieranie z kanałów ATOM, metadane CSW i stacje SOS. Działa także offline. Źródło danych: GUGiK (EZiUDP, ULDK).
+about=Power EZiUDP gives direct access to the Polish register of spatial data sets and services (EZiUDP) kept by GUGiK. Find data sets by TERYT code, unit name, map click (exact boundaries from ULDK) or text filters, then add WMS, WMTS, WFS, WCS and OGC API - Features layers, browse INSPIRE ATOM feeds and download files, read CSW metadata and load SOS monitoring stations. For each service you can see what it supports (paging, filters, GetFeatureInfo, formats, limits, operations) and whether web maps can use it (CORS), and save it as a QGIS connection. Browse the national Geoportal service list (GUGiK) next to the National Integration services. Works online through the EZiUDP API and offline from a bundled copy of the register. [PL] Wtyczka zapewnia dostęp do EZiUDP prosto z poziomu QGIS: wyszukiwanie zbiorów po TERYT, nazwie jednostki lub wskazaniu na mapie (granice z ULDK), dodawanie warstw WMS/WMTS/WFS/WCS i OGC API Features, wykaz usług Geoportalu Krajowego, pobieranie z kanałów ATOM, metadane CSW i stacje SOS, opis możliwości usługi i dostępu z przeglądarki (CORS), zapis jako połączenie QGIS. Działa także offline. Źródło danych: GUGiK (EZiUDP, ULDK).
 tracker=https://gitlab.com/Rzezimioszek/power_eziudp/-/issues
 repository=https://gitlab.com/Rzezimioszek/power_eziudp
 homepage=https://gitlab.com/Rzezimioszek/power_eziudp
 
 hasProcessingProvider=no
 changelog= 
+	2.5.0
+	Dodano:
+		* przycisk "Usługi GUGiK" obok "Krajowa Integracja": wykaz usług Geoportalu Krajowego (geoportal.gov.pl/pl/usluga/wykaz-uslug) - WMS, WMTS, WFS, OGC API Features, WCS i ATOM, także usługi innych instytucji; ta sama usługa w kilku standardach to jedna karta (np. WMS + WMTS); filtr tekstowy obejmuje opis i folder wykazu; wykaz pobierany w tle, przy braku sieci - ostatnia zapisana kopia
+		* usługi OGC API - Features: wybór kolekcji i dodawanie warstw (stronicowanie, tylko zasięg widoku), zapis połączenia w QGIS
+	Krajowa Integracja:
+		* Rejestr Cen Nieruchomości jako WMS i WFS
+		* usunięto "Lokalizacja Transakcji (KICN)" - usługa przekierowuje na RCN
+		* poprawione nazwy i skróty (m.in. KISOG, KIUT, KIBDOT, KISKZP, literówki "Intgracja")
+	Dodano (z wtyczki Power OGC):
+		* okno "Informacje o usłudze" (przycisk ℹ przy usłudze lub menu ⋯) dla WMS, WMTS, WFS, WCS i CSW: co obsługuje usługa - stronicowanie, filtry, sortowanie, GetFeatureInfo, legenda, czas, zestawy kafli, formaty, limity, układy współrzędnych, operacje, dostawca i INSPIRE; kopiowanie opisu jako tekst
+		* sprawdzanie dostępu z przeglądarki (CORS): zapytania z innych domen, zapytania wstępne (POST, własne nagłówki), logowanie, HTTPS / mixed content - przydatne dla map WWW, bez znaczenia dla QGIS
+		* "Zapisz połączenie w QGIS" (menu ⋯ i okno informacji): WMS/WMTS, WFS, WCS oraz CSW (MetaSearch) trafiają do Przeglądarki QGIS; ostrzeżenie, gdy adres jest już zapisany; hasła nie są zapisywane
+	Zmieniono:
+		* przycisk "Aktualizuj backup" przeniesiony do zakładki Ustawienia - grupa "Baza offline (backup)" razem z "Wymuś wyszukiwanie offline", z datą danych i liczbą rekordów obecnej bazy
+		* podgląd usługi WMS w Geoportalu otwiera nową przeglądarkę mapy (imapnext, moduł Geoportal Krajowy) - z tymi samymi parametrami (usługa, zasięg jednostki)
+	Poprawiono:
+		* aktualizacja wtyczki na Windows ("Nie udało się zapisać wtyczki w katalogu wtyczek"): granice jednostek (powiaty/gminy/województwa.geojson) wczytywane do pamięci, pliki nie są już blokowane przez otwartą warstwę
+	2.4.2
+		* minimalna wersja QGIS: 3.30
 	2.4.1
 		* zgodność z Qt6/QGIS 4: enumy Qgis.MessageLevel z zakresem (wymóg plugins.qgis.org)
 	2.4.0
@@ -118,7 +137,7 @@ changelog=
 	Dodano:
 		* Pierwsze publiczne wydanie
 
-tags=python,eziudp,gugik,inspire,wms,wmts,wfs,wcs,atom,csw,sos,uldk,teryt,ewidencja,usługi danych przestrzennych,poland
+tags=python,eziudp,gugik,geoportal,inspire,wms,wmts,wfs,wcs,ogc api,atom,csw,sos,uldk,teryt,ewidencja,usługi danych przestrzennych,poland
 
 category=Web
 icon=icon1.png

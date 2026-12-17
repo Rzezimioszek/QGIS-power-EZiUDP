@@ -14,8 +14,6 @@ __copyright__ = 'Copyright 2025, Łukasz Świątek'
 
 import unittest
 
-from qgis.PyQt.QtGui import QDockWidget
-
 from eziudp_plugin2_dockwidget import eziudp_plugin2DockWidget
 
 from utilities import get_qgis_app
@@ -38,8 +36,8 @@ class eziudp_plugin2DockWidgetTest(unittest.TestCase):
         """Test we can click OK."""
         pass
 
+
 if __name__ == "__main__":
-    suite = unittest.makeSuite(eziudp_plugin2DialogTest)
+    suite = unittest.makeSuite(eziudp_plugin2DockWidgetTest)
     runner = unittest.TextTestRunner(verbosity=2)
     runner.run(suite)
-

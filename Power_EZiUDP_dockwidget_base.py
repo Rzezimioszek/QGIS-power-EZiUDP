@@ -10,7 +10,8 @@
 
 from qgis.PyQt import QtCore, QtGui, QtWidgets
 import os
-import resources
+from . import resources
+from .pyqt_compat import Qt, QSizePolicyPolicy
 
 class Ui_eziudp_plugin2DockWidgetBase(object):
     def setupUi(self, eziudp_plugin2DockWidgetBase):
@@ -25,22 +26,9 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         self.resultsTable.setObjectName("resultsTable")
         self.resultsTable.setColumnCount(8)
         self.resultsTable.setRowCount(0)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(0, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(1, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(2, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(3, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(4, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(5, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(6, item)
-        item = QtWidgets.QTableWidgetItem()
-        self.resultsTable.setHorizontalHeaderItem(7, item)
+        self.resultsTable.setHorizontalHeaderLabels([
+            "Identyfikator", "Organ", "Typ", "TERYT", "WMS", "WFS", "Podgląd", "Szczegóły"
+        ])
         self.gridLayout.addWidget(self.resultsTable, 2, 0, 1, 1)
         self.horizontalLayout = QtWidgets.QHBoxLayout()
         self.horizontalLayout.setContentsMargins(-1, 0, -1, -1)
@@ -51,9 +39,9 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         self.checkSkipEmptyUrl = QtWidgets.QCheckBox(self.dockWidgetContents)
         self.checkSkipEmptyUrl.setObjectName("checkSkipEmptyUrl")
         self.verticalLayout_4.addWidget(self.checkSkipEmptyUrl)
-        self.checkBox = QtWidgets.QCheckBox(self.dockWidgetContents)
-        self.checkBox.setObjectName("checkBox")
-        self.verticalLayout_4.addWidget(self.checkBox)
+        self.checkForceOffline = QtWidgets.QCheckBox(self.dockWidgetContents)
+        self.checkForceOffline.setObjectName("checkForceOffline")
+        self.verticalLayout_4.addWidget(self.checkForceOffline)
         self.label_2 = QtWidgets.QLabel(self.dockWidgetContents)
         font = QtGui.QFont()
         font.setPointSize(6)
@@ -94,7 +82,7 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         self.updateButton.setObjectName("updateButton")
         self.horizontalLayout_4.addWidget(self.updateButton)
         self.terytInput = QtWidgets.QLineEdit(self.dockWidgetContents)
-        self.terytInput.setAlignment(QtCore.Qt.AlignmentFlag.AlignRight|QtCore.Qt.AlignmentFlag.AlignTrailing|QtCore.Qt.AlignmentFlag.AlignVCenter)
+        self.terytInput.setAlignment(Qt.AlignRight|Qt.AlignTrailing|Qt.AlignVCenter)
         self.terytInput.setObjectName("terytInput")
         self.horizontalLayout_4.addWidget(self.terytInput)
         self.verticalLayout_3.addLayout(self.horizontalLayout_4)
@@ -106,18 +94,17 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         self.horizontalLayout_3.setContentsMargins(-1, 0, 0, 0)
         self.horizontalLayout_3.setObjectName("horizontalLayout_3")
         self.searchButton = QtWidgets.QPushButton(self.dockWidgetContents)
-        sizePolicy = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Preferred)
+        sizePolicy = QtWidgets.QSizePolicy(QSizePolicyPolicy.Minimum, QSizePolicyPolicy.Preferred)
         sizePolicy.setHorizontalStretch(0)
         sizePolicy.setVerticalStretch(0)
         sizePolicy.setHeightForWidth(self.searchButton.sizePolicy().hasHeightForWidth())
         self.searchButton.setSizePolicy(sizePolicy)
         self.searchButton.setMinimumSize(QtCore.QSize(64, 0))
         self.searchButton.setObjectName("searchButton")
-        self.searchButton.setIcon(QtGui.QIcon(":/plugins/Power_EZiUDP/icons/search.svg"))
-        self.searchButton.setIconSize(QtCore.QSize(18, 18))
+
         self.horizontalLayout_3.addWidget(self.searchButton)
         self.pointButton = QtWidgets.QPushButton(self.dockWidgetContents)
-        sizePolicy = QtWidgets.QSizePolicy(QtWidgets.QSizePolicy.Policy.Minimum, QtWidgets.QSizePolicy.Policy.Preferred)
+        sizePolicy = QtWidgets.QSizePolicy(QSizePolicyPolicy.Minimum, QSizePolicyPolicy.Preferred)
         sizePolicy.setHorizontalStretch(0)
         sizePolicy.setVerticalStretch(0)
         sizePolicy.setHeightForWidth(self.pointButton.sizePolicy().hasHeightForWidth())
@@ -131,14 +118,15 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         eziudp_plugin2DockWidgetBase.setWidget(self.dockWidgetContents)
 
         self.retranslateUi(eziudp_plugin2DockWidgetBase)
-        self.checkBox.toggled['bool'].connect(self.jednInput.setEnabled) # type: ignore
-        self.checkBox.toggled['bool'].connect(self.frazInput.setEnabled) # type: ignore
-        self.checkBox.toggled['bool'].connect(self.adresInput.setEnabled) # type: ignore
+        # self.checkBox is gone, replacing with checkForceOffline if needed, 
+        # or just removing the connections if they were for "Tryb rozszerzony"
+        # Since Tryb rozszerzony is missing from .ui, we comment these out
+        # self.checkForceOffline.toggled['bool'].connect(self.jednInput.setEnabled) 
+        
         QtCore.QMetaObject.connectSlotsByName(eziudp_plugin2DockWidgetBase)
         eziudp_plugin2DockWidgetBase.setTabOrder(self.searchButton, self.checkSkipEmptyUrl)
         eziudp_plugin2DockWidgetBase.setTabOrder(self.checkSkipEmptyUrl, self.pointButton)
         eziudp_plugin2DockWidgetBase.setTabOrder(self.pointButton, self.resultsTable)
-        eziudp_plugin2DockWidgetBase.setTabOrder(self.resultsTable, self.checkBox)
 
     def retranslateUi(self, eziudp_plugin2DockWidgetBase):
         _translate = QtCore.QCoreApplication.translate
@@ -169,8 +157,8 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         item.setText(_translate("eziudp_plugin2DockWidgetBase", "Szczegóły"))
         item.setToolTip(_translate("eziudp_plugin2DockWidgetBase", "Szczegóły zbioru zamieszczone na stronie EZiUDP"))
         self.checkSkipEmptyUrl.setText(_translate("eziudp_plugin2DockWidgetBase", "pomijaj zbiory bez URL"))
-        self.checkBox.setText(_translate("eziudp_plugin2DockWidgetBase", "Tryb rozszerzony"))
-        self.label_2.setText(_translate("eziudp_plugin2DockWidgetBase", "ŁŚ 2025"))
+        self.checkForceOffline.setText(_translate("eziudp_plugin2DockWidgetBase", "Wymuś wyszukiwanie offline"))
+        self.label_2.setText(_translate("eziudp_plugin2DockWidgetBase", "ŁŚ 2026"))
         self.jednInput.setPlaceholderText(_translate("eziudp_plugin2DockWidgetBase", "Nazwa jednostki/Organ"))
         self.frazInput.setPlaceholderText(_translate("eziudp_plugin2DockWidgetBase", "Fraza w nazwie zbioru"))
         self.adresInput.setPlaceholderText(_translate("eziudp_plugin2DockWidgetBase", "Adres usługi WMS"))
@@ -183,9 +171,7 @@ class Ui_eziudp_plugin2DockWidgetBase(object):
         self.updateButton.setText(_translate("eziudp_plugin2DockWidgetBase", "Aktualizuj backup"))
         self.terytInput.setPlaceholderText(_translate("eziudp_plugin2DockWidgetBase", "Wpisz teryt lub nazwę jednostki"))
         self.searchButton.setToolTip(_translate("eziudp_plugin2DockWidgetBase", "Wyszukaj wpisany teryt lub nazwę"))
-        # self.searchButton.setText(_translate("eziudp_plugin2DockWidgetBase", "🔎\nWyszukaj"))
         self.searchButton.setText("Wyszukaj")
         
         self.pointButton.setToolTip(_translate("eziudp_plugin2DockWidgetBase", "Wskaż na mapie punkt do okoła którego szukać zbioru"))
-        self.pointButton.setText(_translate("eziudp_plugin2DockWidgetBase", "📍\n"
-"Wskaż"))
+        self.pointButton.setText("Wskaż")

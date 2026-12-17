@@ -48,7 +48,8 @@ class Zbior:
     data_dodania: str = ""
     uslugi: dict = field(default_factory=dict)  # kategoria -> [adresy w postaci z API]
     inspect: str = ""         # strona szczegółów (względna do EZiUDP lub pełny URL)
-    zrodlo: str = "api"       # api | offline | wbudowane
+    zrodlo: str = "api"       # api | offline | wbudowane | gugik
+    opis: str = ""            # opis usług (wykaz GUGiK)
 
     # ------------------------------------------------------------ fabryki
     @classmethod

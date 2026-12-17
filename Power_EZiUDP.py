@@ -18,7 +18,7 @@ from .pyqt_compat import (
     DockWidgetArea
 )
 from qgis.core import (
-    QgsVectorLayer, QgsProject, QgsCoordinateTransform, QgsCoordinateReferenceSystem,
+    QgsProject, QgsCoordinateTransform, QgsCoordinateReferenceSystem,
     QgsMessageLog, Qgis, QgsGeometry, QgsApplication
 )
 from qgis.PyQt.QtWidgets import (
@@ -37,11 +37,14 @@ from .Power_EZiUDP_dockwidget import Power_EZiUDPDockwidget
 from .core import ows
 from .core.teryt import normalize_search_teryt
 from .core.models import Zbior
-from .core import uldk, offline_db, eziudp_api
+from .core import uldk, offline_db, eziudp_api, gugik_services
 from . import layer_loader, net, tasks, units
 from . import service_browsers
+from . import connections
+from .service_info_dialog import ServiceInfoDialog
 
 EZIUDP_API = "https://integracja.gugik.gov.pl/eziudp/api.php"
+GEOPORTAL_PREVIEW_URL = "https://mapy.geoportal.gov.pl/imapnext/imap/index.html?moduleId=modulGK"
 DOCK_AREAS = {
     "right": DockWidgetArea.RightDockWidgetArea,
     "left": DockWidgetArea.LeftDockWidgetArea,
@@ -52,6 +55,20 @@ BACKUP_PAGE_SIZE = 2000
 VALIDATOR_URL = "https://walidator.gugik.gov.pl/service"
 VALIDATOR_DATASETS = {"EGIB", "BDOT500", "GESUT", "BDSOG", "RCN"}
 VALIDATOR_COORD_DATASETS = {"RCN", "BDOT500", "GESUT", "BDSOG"}
+SI_KINDS = ("WMS", "WMTS", "WFS", "WCS", "CSW")  # usługi z opisem możliwości (core/service_info)
+
+
+def _scoped(cls, scope, name):
+    """Wartość enuma zgodna z PyQt5 (bez zakresu) i PyQt6 (z zakresem)."""
+    holder = getattr(cls, scope, None)
+    if holder is not None and hasattr(holder, name):
+        return getattr(holder, name)
+    return getattr(cls, name)
+
+
+MSG_YES = _scoped(QtWidgets.QMessageBox, "StandardButton", "Yes")
+MSG_NO = _scoped(QtWidgets.QMessageBox, "StandardButton", "No")
+ECHO_NORMAL = _scoped(QLineEdit, "EchoMode", "Normal")
 
 
 # ===============================
@@ -167,7 +184,7 @@ class LayerSelectionDialog(QDialog):
         self.cb_extent_only = None
         self.cb_paging = None
         self.spin_page_size = None
-        if self.service_type == "WFS":
+        if self.service_type in ("WFS", "OAPIF"):
             settings = QSettings()
             self.cb_extent_only = QtWidgets.QCheckBox("Pobieraj tylko obiekty w zasięgu widoku")
             layout.addWidget(self.cb_extent_only)
@@ -564,15 +581,15 @@ class Power_EZiUDP:
         self.layer_teryt = None
         geojson_path = os.path.join(self.plugin_dir, "powiaty.geojson")
         if os.path.exists(geojson_path):
-            self.layer_teryt = QgsVectorLayer(geojson_path, "TERYT_zasiegi", "ogr")
+            self.layer_teryt = units.load_geojson_layer(geojson_path, "TERYT_zasiegi")
 
     def load_teryt_layer(self):
         rodzaj = self.dockwidget.comboBox.currentText()
         # dla "jednostki centralne" zostaje poprzednia warstwa
         if rodzaj in ["powiaty", "gminy", "wojewodztwa"]:
             path = os.path.join(self.plugin_dir, f"{rodzaj}.geojson")
-            layer = QgsVectorLayer(path, rodzaj, "ogr")
-            if not layer.isValid():
+            layer = units.load_geojson_layer(path, rodzaj)
+            if layer is None:
                 QtWidgets.QMessageBox.warning(None, "Błąd", f"Nie udało się wczytać warstwy {path}")
                 return
             self.layer_teryt = layer
@@ -608,6 +625,10 @@ class Power_EZiUDP:
     def unload(self):
         self.pluginIsActive = False
         tasks.cancel_all()
+        net.abort_all()
+        for dlg in getattr(self, "_dialogs", []):
+            if isinstance(dlg, ServiceInfoDialog):
+                dlg.close()
         canvas = self.iface.mapCanvas()
         if self.point_tool is not None and canvas.mapTool() == self.point_tool:
             canvas.unsetMapTool(self.point_tool)
@@ -826,6 +847,9 @@ class Power_EZiUDP:
         if not zbiory:
             hint = " (czy wykonałeś aktualizację backupu?)" if source == "offline" else ""
             self.iface.messageBar().pushInfo("EZiUDP", f"Nie znaleziono zbiorów spełniających kryteria{hint}.")
+        elif source == "gugik":
+            self.iface.messageBar().pushMessage(
+                "EZiUDP", f"Wykaz usług Geoportalu: {len(zbiory)} pozycji", duration=3)
         elif source != "wbudowane":
             self.iface.messageBar().pushMessage(
                 "EZiUDP", f"Znaleziono zbiorów: {len(zbiory)} ({source})", duration=3)
@@ -851,6 +875,38 @@ class Power_EZiUDP:
 
     def open_sos(self, ref):
         self._keep_dialog(service_browsers.SosDialog(self.iface, ref, self.iface.mainWindow()))
+
+    def open_service_info(self, ref):
+        """Możliwości usługi z GetCapabilities i dostęp z przeglądarki (CORS)."""
+        self._keep_dialog(ServiceInfoDialog(self.iface, ref, self, self.iface.mainWindow()))
+
+    def save_connection(self, ref, zbior=None, parent=None):
+        """Zapisuje usługę jako połączenie QGIS (Przeglądarka, Menedżer źródeł danych, MetaSearch)."""
+        parent = parent or self.dockwidget or self.iface.mainWindow()
+        label = connections.KIND_LABELS.get(ref.kind, ref.kind)
+        existing = connections.find(ref)
+        if existing:
+            answer = QtWidgets.QMessageBox.question(
+                parent, "Zapisz połączenie w QGIS",
+                f"Ten adres jest już zapisany w połączeniach {label} jako „{existing}”.\n\nZapisać drugi raz?",
+                MSG_YES | MSG_NO, MSG_NO)
+            if answer != MSG_YES:
+                return
+        name, ok = QtWidgets.QInputDialog.getText(
+            parent, "Zapisz połączenie w QGIS", f"Nazwa połączenia {label}:",
+            ECHO_NORMAL, connections.suggested_name(ref, zbior))
+        if not ok:
+            return
+        try:
+            name = connections.save(ref, name)
+        except ValueError as e:
+            self.iface.messageBar().pushWarning("EZiUDP", str(e))
+            return
+        if hasattr(self.iface, "reloadConnections"):
+            self.iface.reloadConnections()
+        self.iface.messageBar().pushMessage(
+            "EZiUDP", f"Zapisano połączenie {label} „{name}” – widoczne w Przeglądarce QGIS.",
+            level=Qgis.MessageLevel.Success, duration=5)
 
     def fetch_csw_metadata(self, ref, record_id, callback):
         """Metadane zbioru z CSW (w tle, z pamięcią podręczną) -> callback(html)."""
@@ -941,7 +997,7 @@ class Power_EZiUDP:
     def open_geoportal_preview(self, teryt, wms_url):
         """Otwiera podgląd WMS w Geoportalu z bbox jednostki (EPSG:2180)."""
         wms_url = ows.strip_service_params(wms_url)
-        url = f"https://mapy.geoportal.gov.pl/imap/Imgp_2.html?SRS=2180&resources=map:wms@{wms_url}"
+        url = f"{GEOPORTAL_PREVIEW_URL}&SRS=2180&resources=map:wms@{wms_url}"
         rect = units.offline_extent(self.layer_teryt, teryt)
         if rect is not None:
             bbox = (rect.xMinimum(), rect.yMinimum(), rect.xMaximum(), rect.yMaximum())
@@ -1023,11 +1079,11 @@ class Power_EZiUDP:
         self.point_tool = PointTool(self.iface, on_point)
         self.iface.mapCanvas().setMapTool(self.point_tool)
 
-    def _fill_service_menu(self, menu, ref, teryt, baza, record_id=""):
+    def _fill_service_menu(self, menu, ref, teryt, baza, record_id="", zbior=None):
         """Wypełnia menu akcjami dla jednej usługi. Zwraca akcję domyślną."""
         default = None
         if ref.kind in ows.ADDABLE_KINDS:
-            add = menu.addAction(f"Dodaj warstwy {ref.kind}")
+            add = menu.addAction(f"Dodaj warstwy {ows.kind_label(ref.kind)}")
             add.triggered.connect(lambda _=False, r=ref: add_layers_from_service(r, self.iface, self.dockwidget))
             default = add
         if ref.kind == "ATOM":
@@ -1039,6 +1095,12 @@ class Power_EZiUDP:
         if ref.kind == "WMS":
             prev = menu.addAction("Podgląd w Geoportalu")
             prev.triggered.connect(lambda _=False, t=teryt, u=ref.url: self.open_geoportal_preview(t, u))
+        if ref.kind in SI_KINDS:
+            info = menu.addAction("Informacje o usłudze (możliwości, CORS)…")
+            info.triggered.connect(lambda _=False, r=ref: self.open_service_info(r))
+        if ref.kind in connections.SAVABLE_KINDS:
+            save = menu.addAction("Zapisz połączenie w QGIS…")
+            save.triggered.connect(lambda _=False, r=ref, z=zbior: self.save_connection(r, z))
         if not menu.isEmpty():
             menu.addSeparator()
         open_default = self._add_open_copy_actions(menu, ref, record_id)
@@ -1132,7 +1194,9 @@ class Power_EZiUDP:
             dw.pointButton.clicked.connect(self.activate_point_tool)
             dw.comboBox.currentIndexChanged.connect(self.on_unit_type_changed)
             dw.updateButton.clicked.connect(self.update_database)
+            self._refresh_backup_info()
             dw.integracjaButton.clicked.connect(self.get_integracja)
+            dw.gugikButton.clicked.connect(self.get_gugik_services)
             dw.btnClear.clicked.connect(self._clear_unit_highlight)
             for line_edit in (dw.terytInput, dw.jednInput, dw.frazInput, dw.adresInput):
                 line_edit.returnPressed.connect(self.search_eziudp)
@@ -1165,6 +1229,19 @@ class Power_EZiUDP:
         except (OSError, ValueError, offline_db.sqlite3.Error) as e:
             self.log(f"Błąd przygotowania bazy offline: {e}", Qgis.MessageLevel.Critical)
 
+    def _refresh_backup_info(self):
+        """Data i liczba rekordów bazy offline w zakładce Ustawienia."""
+        if self.dockwidget is None:
+            return
+        try:
+            n = offline_db.count(self.db_path) if os.path.isfile(self.db_path) else 0
+            when = offline_db.get_meta(self.db_path, "data_date") if n else ""
+        except offline_db.sqlite3.Error as e:
+            self.log(f"Odczyt informacji o bazie offline: {e}", Qgis.MessageLevel.Warning)
+            n, when = 0, ""
+        self.dockwidget.set_backup_info(
+            f"Obecna baza: {n} rekordów" + (f", dane z {when}" if when else "") if n else "Brak bazy offline.")
+
     def update_database(self):
         """Pobiera całą ewidencję z API (partiami, w tle) i zastępuje bazę offline."""
         if self._update_running:
@@ -1191,8 +1268,50 @@ class Power_EZiUDP:
                     None, "Błąd", f"Nie udało się zaktualizować backupu (poprzednia baza bez zmian):\n{error}")
             else:
                 self.iface.messageBar().pushSuccess("EZiUDP", f"Zaktualizowano bazę offline. Rekordów: {count}")
+                self._refresh_backup_info()
 
         tasks.run_task("EZiUDP: aktualizacja bazy offline", work, done)
+
+    def get_gugik_services(self):
+        """Wykaz usług Geoportalu Krajowego (GUGiK) - pobierany w tle, z kopią w profilu QGIS."""
+        cached = getattr(self, "_gugik_zbiory", None)
+        if cached:
+            self._show_results(cached, gugik_services.PAGE_URL, "gugik")
+            return
+        copy_path = os.path.join(QgsApplication.qgisSettingsDirPath(), "Power_EZiUDP", "wykaz_uslug_gugik.js")
+        self.dockwidget.gugikButton.setEnabled(False)
+        self.iface.messageBar().pushMessage("EZiUDP", "Pobieram wykaz usług Geoportalu…", duration=3)
+
+        def work(_task):
+            try:
+                content = net.http_get(gugik_services.DATA_URL, timeout=60).content
+                zbiory = gugik_services.load(content)
+            except (net.NetError, gugik_services.WykazError) as e:
+                if not os.path.isfile(copy_path):
+                    raise
+                with open(copy_path, "rb") as f:
+                    return gugik_services.load(f.read()), f"{e}"
+            os.makedirs(os.path.dirname(copy_path), exist_ok=True)
+            with open(copy_path, "wb") as f:
+                f.write(content)
+            return zbiory, ""
+
+        def done(error, result):
+            if self.dockwidget is None:
+                return
+            self.dockwidget.gugikButton.setEnabled(True)
+            if error is not None:
+                self.iface.messageBar().pushWarning("EZiUDP", f"Nie udało się pobrać wykazu usług GUGiK: {error}")
+                return
+            zbiory, problem = result
+            if problem:
+                self.iface.messageBar().pushWarning(
+                    "EZiUDP", f"Wykaz usług GUGiK z ostatnio zapisanej kopii (pobieranie: {problem}).")
+            else:
+                self._gugik_zbiory = zbiory
+            self._show_results(zbiory, gugik_services.PAGE_URL, "gugik")
+
+        tasks.run_task("EZiUDP: wykaz usług GUGiK", work, done)
 
     def get_integracja(self):
 
@@ -1219,21 +1338,8 @@ class Power_EZiUDP:
                 "obszar": "PL",
                 "csw_urls": [""],
                 "wms_urls": ["https://mapy.geoportal.gov.pl/wss/service/rcn"],
-                "wfs_urls": [""],
+                "wfs_urls": ["WFS=https://mapy.geoportal.gov.pl/wss/service/rcn"],
                 "inspect": "https://mapy.geoportal.gov.pl/wss/service/rcn",
-                "url": ""
-            },
-            {
-                "idiip": "-",
-                "nazwa": "Lokalizacja Transakcji (KICN)",
-                "organ": "Główny Geodeta Kraju",
-                "rodzaj": "centralne",
-                "teryt": "PL",
-                "obszar": "PL",
-                "csw_urls": [""],
-                "wms_urls": ["https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaCenNieruchomosci"],
-                "wfs_urls": [""],
-                "inspect": "https://integracja.gugik.gov.pl/cgi-bin/KrajowaIntegracjaCenNieruchomosci",
                 "url": ""
             },
             {
@@ -1277,7 +1383,7 @@ class Power_EZiUDP:
             },
             {
                 "idiip": "-",
-                "nazwa": "Krajowa Intgracja Uzbrojenia Terenu",
+                "nazwa": "Krajowa Integracja Uzbrojenia Terenu (KIUT)",
                 "organ": "Główny Geodeta Kraju",
                 "rodzaj": "centralne",
                 "teryt": "PL",
@@ -1290,7 +1396,7 @@ class Power_EZiUDP:
             },
             {
                 "idiip": "-",
-                "nazwa": "Krajowa Intgracja Szczegółowych Osnów Geodezyjnych KISOG)",
+                "nazwa": "Krajowa Integracja Szczegółowych Osnów Geodezyjnych (KISOG)",
                 "organ": "Główny Geodeta Kraju",
                 "rodzaj": "centralne",
                 "teryt": "PL",
@@ -1303,7 +1409,7 @@ class Power_EZiUDP:
             },
             {
                 "idiip": "-",
-                "nazwa": "Krajowa Intgracja Obiektów Topograficznych (KIBDOT)",
+                "nazwa": "Krajowa Integracja Baz Danych Obiektów Topograficznych (KIBDOT)",
                 "organ": "Główny Geodeta Kraju",
                 "rodzaj": "centralne",
                 "teryt": "PL",
@@ -1316,7 +1422,7 @@ class Power_EZiUDP:
             },
             {
                 "idiip": "-",
-                "nazwa": "Krajowa Intgracja Miejscowych Planów Zagospodarowania Przestrzennego (KIMP)",
+                "nazwa": "Krajowa Integracja Miejscowych Planów Zagospodarowania Przestrzennego (KIMP)",
                 "organ": "Główny Geodeta Kraju",
                 "rodzaj": "centralne",
                 "teryt": "PL",
@@ -1329,7 +1435,7 @@ class Power_EZiUDP:
             },
             {
                 "idiip": "-",
-                "nazwa": "Krajowa Intgracja Studium Kierunkow Zagospodarowania Przestrzennegoo (KISKZP)",
+                "nazwa": "Krajowa Integracja Studium Kierunków Zagospodarowania Przestrzennego (KISKZP)",
                 "organ": "Główny Geodeta Kraju",
                 "rodzaj": "centralne",
                 "teryt": "PL",

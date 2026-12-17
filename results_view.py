@@ -74,9 +74,10 @@ SORT_ASC = _e(Qt, "SortOrder", "AscendingOrder")
 KIND_COLORS = {
     "WMS": "#2e7d32", "WMTS": "#00897b", "WFS": "#1565c0", "WCS": "#5e35b1",
     "ATOM": "#e65100", "CSW": "#6d4c41", "SOS": "#c62828", "WPS": "#546e7a",
+    "OAPIF": "#0277bd",
 }
 # stała kolejność chipów na kartach (wyszukiwania, przeglądania, pobierania, pozostałe)
-KIND_ORDER = ("CSW", "WMS", "WMTS", "WFS", "WCS", "ATOM", "SOS", "WPS")
+KIND_ORDER = ("CSW", "WMS", "WMTS", "WFS", "OAPIF", "WCS", "ATOM", "SOS", "WPS")
 CATEGORY_ICONS = {
     "przegladania": "🗺", "pobierania": "⬇", "wyszukiwania": "🔍",
     "przeksztalcania": "⚙", "uruchamiania": "⚙",
@@ -167,7 +168,7 @@ class ResultsModel(QAbstractListModel):
         self.beginResetModel()
         self._items = []
         for z in zbiory:
-            haystack = " ".join((z.nazwa, z.organ, z.obszar, z.teryt, z.idiip, z.jednostka)).lower()
+            haystack = " ".join((z.nazwa, z.organ, z.obszar, z.teryt, z.idiip, z.jednostka, z.opis)).lower()
             counts = z.service_counts()
             ordered = sorted(counts.items(),
                              key=lambda kv: KIND_ORDER.index(kv[0]) if kv[0] in KIND_ORDER else 99)
@@ -296,7 +297,8 @@ class CardDelegate(QStyledItemDelegate):
         if z.teryt:
             items.append((TERYT_CHIP, f"📍 {z.teryt}"))
         for kind, n in counts:
-            items.append((kind, f"{kind} ({n})" if n > 1 else kind))
+            label = ows.kind_label(kind)
+            items.append((kind, f"{label} ({n})" if n > 1 else label))
         out = []
         for kind, label in items:
             w = _text_width(fm, label) + 16
@@ -425,7 +427,7 @@ class CardDelegate(QStyledItemDelegate):
 # PANEL SZCZEGÓŁÓW
 # ======================================================================
 def _kind_badge(kind):
-    label = QLabel(kind)
+    label = QLabel(ows.kind_label(kind))
     color = KIND_COLORS.get(kind, "#607d8b")
     label.setStyleSheet(
         f"QLabel {{ background: {color}; color: white; border-radius: 8px; padding: 1px 8px; font-weight: bold; }}")
@@ -508,15 +510,17 @@ class DetailsPanel(QScrollArea):
     def _links_for(z, url):
         links = []
         if z.inspect_url:
-            label = "📃 Karta zbioru w EZiUDP" if z.zrodlo != "wbudowane" else "📃 Otwórz adres usługi"
-            links.append((label, z.inspect_url, "Strona zbioru w ewidencji EZiUDP"))
-        if z.organ:
+            label, tip = {"wbudowane": ("📃 Otwórz adres usługi", "Adres usługi w przeglądarce"),
+                          "gugik": ("📃 Wykaz usług Geoportalu", "Wykaz usług na stronie geoportal.gov.pl")}.get(
+                z.zrodlo, ("📃 Karta zbioru w EZiUDP", "Strona zbioru w ewidencji EZiUDP"))
+            links.append((label, z.inspect_url, tip))
+        if z.organ and z.zrodlo != "gugik":
             organ_q = quote_plus(z.organ)
             links.append(("🏛 Zbiory organu", f"https://integracja.gugik.gov.pl/eziudp/index.php?nazwa={organ_q}",
                           "Wszystkie zbiory tego organu na stronie EZiUDP"))
             links.append(("🔎 Google: organ", f"https://www.google.com/search?q={organ_q}",
                           "Wyszukaj organ w Google (np. kontakt do ośrodka dokumentacji)"))
-        if url and url.startswith("http"):
+        if url and url.startswith("http") and z.zrodlo != "gugik":
             links.append(("{ } Zapytanie API", url, "Odpowiedź API EZiUDP dla bieżącego wyszukiwania"))
         return links
 
@@ -543,7 +547,7 @@ class DetailsPanel(QScrollArea):
             if not refs:
                 continue
             any_service = True
-            kinds = list(dict.fromkeys(r.kind for r in refs))
+            kinds = list(dict.fromkeys(ows.kind_label(r.kind) for r in refs))
             lay.addWidget(self._separator())
             header = QLabel(f"{CATEGORY_ICONS.get(cat, '')} <b>{CATEGORY_LABELS[cat]}</b> "
                             f"<span style='color:gray'>({' / '.join(kinds)})</span>")
@@ -595,16 +599,25 @@ class DetailsPanel(QScrollArea):
             h.addWidget(browse)
         elif ref.kind not in ows.ADDABLE_KINDS:
             gc = QPushButton("GetCapabilities")
+            gc.setToolTip("Otwórz dokument GetCapabilities w przeglądarce")
             gc.clicked.connect(lambda _=False, u=ows.capabilities_url(ref): QDesktopServices.openUrl(QUrl(u)))
             h.addWidget(gc)
 
+        if ref.kind in ("WMS", "WMTS", "WFS", "WCS", "CSW"):
+            info = QToolButton()
+            info.setText("ℹ")
+            info.setToolTip("Informacje o usłudze: co obsługuje (stronicowanie, filtry, GetFeatureInfo, "
+                            "formaty, limity…) i dostęp z przeglądarki (CORS)")
+            info.clicked.connect(lambda _=False, r=ref: c and c.open_service_info(r))
+            h.addWidget(info)
+
         more = QToolButton()
         more.setText("⋯")
-        more.setToolTip("Więcej: kopiowanie adresów, walidator…")
+        more.setToolTip("Więcej: kopiowanie adresów, zapis połączenia w QGIS, walidator…")
         more.setPopupMode(INSTANT_POPUP)
         menu = QMenu(more)
         if c is not None:
-            c._fill_service_menu(menu, ref, z.teryt, z.baza, record_id)
+            c._fill_service_menu(menu, ref, z.teryt, z.baza, record_id, zbior=z)
         more.setMenu(menu)
         h.addWidget(more)
         return row
@@ -658,11 +671,13 @@ class DetailsPanel(QScrollArea):
         if not z.kody and z.tematy:
             tematy = list(z.tematy)
         rows = [
+            ("Opis", z.opis), ("Miejsce w wykazie", z.obszar if z.zrodlo == "gugik" else ""),
             ("Numer w ewidencji", z.numer), ("Jednostka", z.jednostka), ("REGON", z.regon),
             ("Tematy INSPIRE", "\n".join(tematy)), ("Podstawa prawna", z.przepis),
             ("Data zgłoszenia", z.data_zgloszenia), ("Data dodania", z.data_dodania),
             ("Źródło danych", {"api": "API EZiUDP (online)", "offline": "baza offline (backup)",
-                               "wbudowane": "Krajowa Integracja (lista wtyczki)"}.get(z.zrodlo, z.zrodlo)),
+                               "wbudowane": "Krajowa Integracja (lista wtyczki)",
+                               "gugik": "Wykaz usług Geoportalu Krajowego (GUGiK)"}.get(z.zrodlo, z.zrodlo)),
         ]
         r = 0
         for label, value in rows:
@@ -802,7 +817,7 @@ class ResultsView(QWidget):
         self.kind_combo.clear()
         self.kind_combo.addItem("Wszystkie usługi", "")
         for k in kinds:
-            self.kind_combo.addItem(k, k)
+            self.kind_combo.addItem(ows.kind_label(k), k)
         self.kind_combo.addItem("Bez usług", "BRAK")
         idx = self.kind_combo.findData(current)
         self.kind_combo.setCurrentIndex(idx if idx >= 0 else 0)

@@ -11,7 +11,7 @@ from qgis.PyQt.QtCore import QSettings
 from qgis.PyQt.QtGui import QColor
 from qgis.core import (
     QgsCoordinateReferenceSystem, QgsCoordinateTransform, QgsGeometry, QgsProject,
-    QgsFeatureRequest, QgsRectangle, QgsPointXY, QgsMessageLog, Qgis
+    QgsFeatureRequest, QgsRectangle, QgsPointXY, QgsMessageLog, Qgis, QgsJsonUtils, QgsVectorLayer
 )
 from qgis.gui import QgsRubberBand
 
@@ -28,6 +28,34 @@ SOURCE_LABELS = {
     SOURCE_OFFLINE: "Zawsze offline (uproszczona geometria)",
 }
 ULDK_TIMEOUT = 10
+
+
+def load_geojson_layer(path, name):
+    """Plik GeoJSON z katalogu wtyczki -> warstwa w pamięci (EPSG:2180).
+
+    Nie przez OGR: warstwa OGR trzyma plik otwarty, a na Windowsie zablokowany plik
+    uniemożliwia aktualizację wtyczki (instalator nie może usunąć starego katalogu).
+    Zwraca None, gdy pliku nie da się odczytać.
+    """
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    fields = QgsJsonUtils.stringToFields(text)
+    features = QgsJsonUtils.stringToFeatureList(text, fields)
+    layer = QgsVectorLayer("MultiPolygon?crs=EPSG:2180&index=yes", name, "memory")
+    provider = layer.dataProvider()
+    provider.addAttributes(fields.toList())
+    layer.updateFields()
+    for feat in features:
+        if feat.hasGeometry():
+            geom = QgsGeometry(feat.geometry())
+            geom.convertToMultiType()
+            feat.setGeometry(geom)
+    provider.addFeatures(features)
+    layer.updateExtents()
+    return layer if layer.isValid() and layer.featureCount() else None
 
 
 SETTINGS_KEEP_HIGHLIGHT = "Power_EZiUDP/keep_highlight"

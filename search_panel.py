@@ -4,8 +4,8 @@ Panel wyszukiwania dopasowujący układ do szerokości doku.
 
 Szeroko (dok poziomy):            Wąsko (dok pionowy):
 [TERYT/nazwa][rodzaj][Szukaj]…    [TERYT/nazwa                ]
-[organ][fraza][adres][backup]…    [rodzaj      ][Szukaj][📍][🧹]
-                                  [Filtry ▸]     [backup][KI]
+[organ][fraza][adres][KI]…        [rodzaj      ][Szukaj][📍][🧹]
+                                  [Filtry ▸]   [KI][GUGiK]
                                   (organ / fraza / adres - po rozwinięciu)
 
 Używa istniejących widżetów z pliku .ui (te same nazwy obiektów), więc logika
@@ -68,13 +68,16 @@ class SearchPanel(QWidget):
         d.pointButton.setText("📍 Wskaż")
         d.pointButton.setToolTip("Wskaż punkt na mapie - jednostka zostanie ustalona automatycznie")
         d.btnClear.setToolTip("Wyczyść pola, wyniki i podświetlenie")
-        for button in (d.searchButton, d.pointButton, d.btnClear, d.updateButton, d.integracjaButton):
+        for button in (d.searchButton, d.pointButton, d.btnClear, d.integracjaButton, d.gugikButton):
             button.setMinimumSize(0, 0)
             button.setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX)
             button.setSizePolicy(SP_PREFERRED, SP_FIXED)
         d.btnClear.setFixedWidth(40)
-        d.updateButton.setText("⟳ Aktualizuj backup")
         d.integracjaButton.setText("🗂 Krajowa Integracja")
+        d.integracjaButton.setToolTip("Usługi Krajowej Integracji i inne usługi centralne (lista wtyczki)")
+        d.gugikButton.setText("🗺 Usługi GUGiK")
+        d.gugikButton.setToolTip("Wykaz usług Geoportalu Krajowego: WMS, WMTS, WFS, WCS, ATOM i OGC API "
+                                 "(geoportal.gov.pl/pl/usluga/wykaz-uslug)")
 
         d.terytInput.setAlignment(AL_LEFT_VCENTER)
         d.terytInput.setPlaceholderText("TERYT lub nazwa jednostki")
@@ -117,7 +120,7 @@ class SearchPanel(QWidget):
             self.outer.addLayout(self._row((d.terytInput, 3), (d.comboBox, 0), (d.searchButton, 0),
                                            (d.pointButton, 0), (d.btnClear, 0)))
             self.outer.addLayout(self._row((d.jednInput, 1), (d.frazInput, 1), (d.adresInput, 1),
-                                           (d.updateButton, 0), (d.integracjaButton, 0)))
+                                           (d.integracjaButton, 0), (d.gugikButton, 0)))
             self.filters_toggle.hide()
             for widget in self.filters:
                 widget.show()
@@ -125,8 +128,8 @@ class SearchPanel(QWidget):
             self.outer.addLayout(self._row((d.terytInput, 1)))
             self.outer.addLayout(self._row((d.comboBox, 1), (d.searchButton, 0), (d.pointButton, 0),
                                            (d.btnClear, 0)))
-            self.outer.addLayout(self._row((self.filters_toggle, 0), None, (d.updateButton, 0),
-                                           (d.integracjaButton, 0)))
+            self.outer.addLayout(self._row((self.filters_toggle, 0), None, (d.integracjaButton, 0),
+                                           (d.gugikButton, 0)))
             for widget in self.filters:
                 self.outer.addWidget(widget)
             self.filters_toggle.show()

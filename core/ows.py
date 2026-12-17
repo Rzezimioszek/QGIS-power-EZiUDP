@@ -5,6 +5,7 @@ oraz parsowanie dokumentów Capabilities (WMS, WFS, WMTS, WCS).
 
 Moduł nie importuje QGIS - można go testować zwykłym Pythonem.
 """
+import json
 import re
 from . import safexml
 from dataclasses import dataclass, field
@@ -19,9 +20,11 @@ CATEGORY_DEFAULT = {
     "uruchamiania": "WPS",
 }
 
-KNOWN_KINDS = ("WMS", "WMTS", "WFS", "WCS", "ATOM", "CSW", "SOS", "WPS")
-# Usługi, które QGIS potrafi dodać jako warstwę
-ADDABLE_KINDS = ("WMS", "WMTS", "WFS", "WCS")
+KNOWN_KINDS = ("WMS", "WMTS", "WFS", "WCS", "OAPIF", "ATOM", "CSW", "SOS", "WPS")
+# Usługi, które QGIS potrafi dodać jako warstwę (OAPIF = OGC API - Features)
+ADDABLE_KINDS = ("WMS", "WMTS", "WFS", "WCS", "OAPIF")
+# Nazwy typów wyświetlane użytkownikowi (domyślnie sam typ)
+KIND_LABELS = {"OAPIF": "OGC API"}
 # Tokeny ścieżki jednoznacznie wskazujące typ (sprawdzane tylko w ścieżce i
 # zapytaniu, nigdy w nazwie hosta - np. "sosnowiec.webewid.pl" to nie SOS)
 DISTINCT_PATH_TOKENS = ("wmts", "wcs", "atom", "sos", "csw", "wps")
@@ -114,10 +117,26 @@ def add_query_params(url, params):
     return f"{url}{sep}{extra}"
 
 
+def kind_label(kind):
+    return KIND_LABELS.get(kind, kind)
+
+
+def oapi_collections_url(url):
+    """Lista kolekcji OGC API (JSON) - parametry adresu (np. klucz) zostają."""
+    parts = urlsplit(url.strip())
+    query = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k.lower() != "f"]
+    path = parts.path.rstrip("/")
+    if not path.endswith("/collections"):
+        path += "/collections"
+    return urlunsplit((parts.scheme, parts.netloc, path, urlencode(query + [("f", "json")]), ""))
+
+
 def capabilities_url(ref):
-    """Adres GetCapabilities dla usługi (dla ATOM - sam kanał)."""
+    """Adres GetCapabilities dla usługi (dla ATOM - sam kanał, dla OGC API - lista kolekcji)."""
     if ref.kind == "ATOM":
         return ref.url
+    if ref.kind == "OAPIF":
+        return oapi_collections_url(ref.url)
     return add_query_params(strip_service_params(ref.url),
                             {"SERVICE": ref.kind, "REQUEST": "GetCapabilities"})
 
@@ -270,8 +289,34 @@ def _exception_text(root):
     return " ".join(texts)[:500] or "Serwer zwrócił wyjątek usługi."
 
 
+def parse_oapi_collections(data):
+    """Lista kolekcji OGC API - Features (/collections, JSON) -> Capabilities('OAPIF')."""
+    caps = Capabilities("OAPIF")
+    try:
+        doc = json.loads(data.decode("utf-8-sig") if isinstance(data, bytes) else data)
+    except (ValueError, UnicodeDecodeError) as e:
+        caps.error = f"Odpowiedź nie jest poprawnym JSON ({e})."
+        return caps
+    if not isinstance(doc, dict):
+        caps.error = "Nieoczekiwana odpowiedź usługi OGC API."
+        return caps
+    caps.title = str(doc.get("title") or "")
+    for col in doc.get("collections") or []:
+        if not isinstance(col, dict) or not col.get("id"):
+            continue
+        if col.get("itemType", "feature") != "feature":
+            continue
+        crs = [normalize_crs(c) for c in col.get("crs") or [] if isinstance(c, str)]
+        caps.layers.append(CapLayer(str(col["id"]), str(col.get("title") or col["id"]), _dedupe(crs)))
+    if not caps.layers:
+        caps.error = "Usługa OGC API nie udostępnia kolekcji obiektów."
+    return caps
+
+
 def parse_capabilities(data, kind):
     """Parsuje dokument Capabilities. Błędy są zwracane w polu `error`."""
+    if kind == "OAPIF":
+        return parse_oapi_collections(data)
     try:
         root = safexml.fromstring(data)
     except safexml.ParseError as e:

@@ -17,8 +17,7 @@ import unittest
 from qgis.PyQt.QtGui import QIcon
 
 
-
-class eziudp_plugin2DialogTest(unittest.TestCase):
+class eziudp_plugin2ResourcesTest(unittest.TestCase):
     """Test rerources work."""
 
     def setUp(self):
@@ -35,10 +34,8 @@ class eziudp_plugin2DialogTest(unittest.TestCase):
         icon = QIcon(path)
         self.assertFalse(icon.isNull())
 
+
 if __name__ == "__main__":
     suite = unittest.makeSuite(eziudp_plugin2ResourcesTest)
     runner = unittest.TextTestRunner(verbosity=2)
     runner.run(suite)
-
-
-
